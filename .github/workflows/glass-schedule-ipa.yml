@@ -34,6 +34,7 @@ jobs:
           swift GlassSchedule/Tests/run_chaoxing_atroom_tests.swift
           swift GlassSchedule/Tests/run_chaoxing_week13_fixture.swift
           swift GlassSchedule/Tests/run_sparse_grid_fusion_tests.swift
+          bash GlassSchedule/Tests/run_live_ocr_candidate_tests.sh
 
       - name: Generate Xcode project
         run: |
@@ -150,6 +151,8 @@ jobs:
             GlassSchedule/GlassSchedule-sideload-lite.ipa
 
       - name: Publish release
+        # Review branches build artifacts, but must not publish a prerelease.
+        if: ${{ !startsWith(github.ref, 'refs/heads/dot/review/') }}
         uses: softprops/action-gh-release@v2
         with:
           tag_name: glass-schedule-sideload-${{ github.run_number }}

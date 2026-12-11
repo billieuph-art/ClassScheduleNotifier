@@ -1,0 +1,119 @@
+import Foundation
+import CoreGraphics
+
+@main
+enum LiveOCRCandidateTests {
+    static func main() async {
+        func draft(_ name: String, day: Int = 1, start: Int = 1, end: Int = 2,
+                   room: String = "", teacher: String = "", weeks: [Int] = [],
+                   from: Int = 0, to: Int = 0) -> CourseDraft {
+            CourseDraft(name: name, classroom: room, teacher: teacher, weekday: day,
+                        startPeriod: start, endPeriod: end, startMinutes: from,
+                        endMinutes: to, weeks: weeks)
+        }
+        var failures = 0
+        func check(_ condition: Bool, _ message: String) {
+            print(condition ? "PASS \(message)" : "FAIL \(message)")
+            if !condition { failures += 1 }
+        }
+        let grid = [
+            draft("水利工程造价二", start: 3, end: 4, room: "2313"),
+            draft("水利工程造价二", day: 3, start: 1, end: 4, room: "2209"),
+        ]
+        let alternate = [
+            draft("水利工程造价二", room: "2313"),
+            draft("水利工程造价二", day: 2, room: "1216"),
+            draft("水利工程造价二", day: 2, start: 3, end: 4, room: "1216"),
+            draft("水利造价软件应用", day: 5, start: 3, end: 4, room: "2212"),
+        ]
+        let recovered = ScheduleImporter.fuseCandidates(primary: grid, secondary: alternate)
+        check(recovered.count == 6 && Set(recovered.map(\.weekday)) == Set([1, 2, 3, 5]),
+              "sparse OCR preserves all six occurrences, including repeated courses on the same day")
+
+        let twoClasses = ScheduleImporter.fuseCandidates(
+            primary: [draft("大学英语一", room: "A305")],
+            secondary: [draft("大学英语二", room: "A305"), draft("大学英语一", start: 3, end: 4, room: "A305")]
+        )
+        check(twoClasses.count == 3, "shared room, title prefix, or neighboring periods do not merge classes")
+
+        let merged = ScheduleImporter.fuseCandidates(
+            primary: [draft("操作系统 原理")],
+            secondary: [draft("操作系统原理", room: "Ａ３０５", teacher: "王芳", weeks: [3, 1])]
+        )
+        check(merged.count == 1 && merged[0].classroom == "Ａ３０５" && merged[0].teacher == "王芳"
+              && Set(merged[0].weeks) == Set([1, 3]), "fills missing fields after normalizing OCR spacing")
+
+        let unknownWeeks = ScheduleImporter.fuseCandidates(
+            primary: [draft("工程造价", room: "302")],
+            secondary: [draft("工程造价", room: "302", weeks: [1, 3])],
+            fillWeeks: false
+        )
+        check(unknownWeeks.count == 1 && unknownWeeks[0].weeks.isEmpty,
+              "rule-primary policy does not adopt unverified AI weeks")
+
+        let odd = draft("工程造价", room: "A305", weeks: [1, 3, 5])
+        let even = draft("工程造价", room: "Ａ３０５", weeks: [2, 4, 6])
+        let otherRoom = draft("工程造价", room: "A306", weeks: [2, 4, 6])
+        let alternating = ScheduleImporter.fuseCandidates(
+            primary: [odd, even, otherRoom],
+            secondary: [draft("工程造价", room: "a305"), draft("工程造价", room: "A305", weeks: [5, 3, 1])]
+        )
+        check(alternating.count == 3 && odd.dedupeKey != even.dedupeKey,
+              "preserves alternate weeks and rooms without adding an ambiguous weekly duplicate")
+        check(odd.dedupeKey == draft("工 程 造 价", room: "Ａ３０５", weeks: [5, 1, 3]).dedupeKey,
+              "the deduplication key canonicalizes weeks, room width, and OCR whitespace")
+
+        let periodsWin = ScheduleImporter.fuseCandidates(
+            primary: [draft("工程造价", from: 480, to: 580)],
+            secondary: [draft("工程造价", start: 3, end: 4, from: 481, to: 581)]
+        )
+        check(periodsWin.count == 2, "conflicting explicit period pairs cannot be merged by clock time")
+
+        let timed = draft("工程造价", start: 0, end: 0, from: 480, to: 580)
+        let periods = draft("工程造价", teacher: "刘老师", from: 485, to: 585)
+        let timeMatch = ScheduleImporter.fuseCandidates(primary: [timed], secondary: [periods])
+        check(timeMatch.count == 1 && timeMatch[0].startPeriod == 1 && timeMatch[0].teacher == "刘老师",
+              "clock time supplies a fallback when periods are missing")
+        let otherTime = draft("工程造价", start: 0, end: 0, from: 600, to: 695)
+        check(timed.dedupeKey != otherTime.dedupeKey, "separate clock-only occurrences are not deduplicated")
+
+        let adjacentOdd = draft("工程造价", room: "231", weeks: [1, 3, 5])
+        let adjacentEven = draft("工程造价", start: 3, end: 4, room: "2313", weeks: [2, 4, 6])
+        let adjacentEvenUnknown = draft("工程造价", start: 3, end: 4, room: "2313")
+        let compatible = draft("工程造价", start: 3, end: 4, room: "2313", teacher: "张伟", weeks: [5, 3, 1])
+        let slots = PeriodTable.defaultSlots
+        check(GridHeuristicParser.mergeAdjacent([adjacentOdd, adjacentEven], slots: slots).count == 2,
+              "adjacent grid cells with different week scopes remain separate")
+        check(GridHeuristicParser.mergeAdjacent([adjacentOdd, adjacentEvenUnknown], slots: slots).count == 2,
+              "an unknown scope does not inherit explicit weeks from a neighboring cell")
+        let span = GridHeuristicParser.mergeAdjacent([adjacentOdd, compatible], slots: slots)
+        check(span.count == 1 && span[0].endPeriod == 4 && span[0].classroom == "2313" && span[0].teacher == "张伟",
+              "matching grid blocks still join and retain the full room and teacher")
+
+        for title in ["水利工程造价", "水利造价软件应用", "操作系统原理", "数字信号处理", "机械制造基础"] {
+            check(draft(title).isValid, "app validator retains \(title)")
+        }
+        check(OCRCleanup.isTeacherStack("王芳陈伟孙丽"), "teacher-list noise is still rejected")
+
+        func token(_ text: String, _ x: CGFloat, _ y: CGFloat) -> TextItem {
+            TextItem(text: text, rect: CGRect(x: x - 0.03, y: y - 0.009, width: 0.06, height: 0.018), page: 0)
+        }
+        let items = [
+            token("第1-2节", 0.30, 0.08), token("第3-4节", 0.62, 0.08),
+            token("周一", 0.07, 0.23), token("周二", 0.07, 0.41), token("周三", 0.07, 0.59),
+            token("水利工程造价", 0.30, 0.21), token("教师：张伟", 0.30, 0.24), token("教一楼302", 0.30, 0.26),
+            token("数字信号处理", 0.62, 0.39), token("教师：王芳", 0.62, 0.42), token("教二楼405", 0.62, 0.44),
+            token("机械制造基础", 0.30, 0.57), token("教师：李明", 0.30, 0.60), token("教三楼501", 0.30, 0.62),
+        ]
+        let imported = await ScheduleImporter.parse(ExtractedDocument(items: items)).drafts
+        check(imported.contains { $0.name == "水利工程造价" && $0.weekday == 1 && $0.startPeriod == 1
+            && $0.endPeriod == 2 && $0.teacher == "张伟" && $0.classroom == "教一楼302" },
+              "production screenshot importer retains name, weekday, period, teacher and split-layout room")
+        check(imported.contains { $0.name == "数字信号处理" && $0.weekday == 2 && $0.startPeriod == 3
+            && $0.classroom == "教二楼405" }, "production importer retains the second weekday's class")
+        check(imported.contains { $0.name == "机械制造基础" && $0.weekday == 3 && $0.classroom == "教三楼501" },
+              "production importer retains the third weekday's class")
+
+        if failures != 0 { exit(1) }
+    }
+}

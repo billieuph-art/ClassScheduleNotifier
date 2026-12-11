@@ -78,7 +78,7 @@ enum ScheduleImporter {
         let engine: ParseEngine
         if strongGrid || (ruleScore >= 8 && ruleScore >= aiScore) {
             if !aiDrafts.isEmpty, !strongGrid {
-                drafts = merge(primary: ruleDrafts, secondary: aiDrafts, fillWeeks: false)
+                drafts = fuseCandidates(primary: ruleDrafts, secondary: aiDrafts, fillWeeks: false)
                 engine = .mixed
             } else {
                 drafts = dedupe(ruleDrafts)
@@ -86,7 +86,7 @@ enum ScheduleImporter {
             }
         } else if aiScore >= 8 && !aiDrafts.isEmpty {
             if !ruleDrafts.isEmpty {
-                drafts = merge(primary: aiDrafts, secondary: ruleDrafts, fillWeeks: true)
+                drafts = fuseCandidates(primary: aiDrafts, secondary: ruleDrafts)
                 engine = .mixed
             } else {
                 drafts = dedupe(aiDrafts)
@@ -189,13 +189,13 @@ enum ScheduleImporter {
             // 出周一/周三，而列表/时间轴/另一套网格解析仍能找到周二/周五。
             // 将有效候选做按星期+节次的融合，保留主候选字段，并补入未匹配课程。
             for candidate in ranked.dropFirst() where candidate.2 > 0 && !candidate.1.isEmpty {
-                drafts = fuseIncompleteCandidates(primary: drafts, secondary: candidate.1)
+                drafts = fuseCandidates(primary: drafts, secondary: candidate.1)
             }
         } else if !bestIsSpatialGrid,
                   let second = ranked.dropFirst().first,
                   second.0 != "lines", best.0 != "lines",
                   second.2 >= best.2 / 2, !second.1.isEmpty {
-            drafts = merge(primary: drafts, secondary: second.1, fillWeeks: true)
+            drafts = fuseCandidates(primary: drafts, secondary: second.1)
         }
         return drafts.filter(isAcceptableDraft)
     }
@@ -234,78 +234,51 @@ enum ScheduleImporter {
         }
     }
 
-    /// 稀疏主解析的候选融合：只按同星期、相同节次/时间且课名相似来补字段，
-    /// 不再仅因教室相同就把两门不同课程合并。
-    private static func fuseIncompleteCandidates(primary: [CourseDraft], secondary: [CourseDraft]) -> [CourseDraft] {
+    /// 所有 OCR 候选使用同一套匹配标准。教室相同或课程前缀相同都不能作为身份依据。
+    static func fuseCandidates(primary: [CourseDraft], secondary: [CourseDraft],
+                               fillWeeks: Bool = true) -> [CourseDraft] {
         var result = primary
         for draft in secondary {
-            let matchIndex = result.firstIndex { existing in
-                guard existing.weekday == draft.weekday else { return false }
-                let samePeriods = existing.startPeriod > 0 && draft.startPeriod > 0
-                    && existing.startPeriod == draft.startPeriod && existing.endPeriod == draft.endPeriod
-                let sameTime = existing.startMinutes > 0 && draft.startMinutes > 0
-                    && abs(existing.startMinutes - draft.startMinutes) <= 10
-                    && abs(existing.endMinutes - draft.endMinutes) <= 10
-                return (samePeriods || sameTime) && namesSimilar(existing.name, draft.name)
-            }
-            if let index = matchIndex {
-                if result[index].name.count < draft.name.count { result[index].name = draft.name }
-                if result[index].classroom.isEmpty { result[index].classroom = draft.classroom }
-                if result[index].teacher.isEmpty { result[index].teacher = draft.teacher }
-                if result[index].weeks.isEmpty { result[index].weeks = draft.weeks }
-                if result[index].startPeriod <= 0 { result[index].startPeriod = draft.startPeriod }
-                if result[index].endPeriod <= 0 { result[index].endPeriod = draft.endPeriod }
-                if result[index].endMinutes <= result[index].startMinutes {
-                    result[index].startMinutes = draft.startMinutes
-                    result[index].endMinutes = draft.endMinutes
-                }
-            } else {
+            let matches = result.indices.filter { sameOccurrence(result[$0], draft) }
+            guard let index = matches.first else {
                 result.append(draft)
+                continue
+            }
+            // 一条无周次/教室的候选可能同时匹配多条不同的明确记录。不要猜测关联，
+            // 也不要额外添加一条可能被确认页当成「每周」的重复课程。
+            guard matches.count == 1 else { continue }
+            if result[index].classroom.isEmpty { result[index].classroom = draft.classroom }
+            if result[index].teacher.isEmpty { result[index].teacher = draft.teacher }
+            if fillWeeks, result[index].weeks.isEmpty { result[index].weeks = draft.weeks }
+            if result[index].startPeriod <= 0, draft.startPeriod > 0 {
+                result[index].startPeriod = draft.startPeriod
+                result[index].endPeriod = draft.endPeriod
+            }
+            if result[index].endMinutes <= result[index].startMinutes,
+               draft.endMinutes > draft.startMinutes {
+                result[index].startMinutes = draft.startMinutes
+                result[index].endMinutes = draft.endMinutes
             }
         }
         return dedupe(result).sorted {
-            ($0.weekday, $0.startPeriod, $0.startMinutes) < ($1.weekday, $1.startPeriod, $1.startMinutes)
+            ($0.weekday, $0.startPeriod, $0.startMinutes, $0.name)
+                < ($1.weekday, $1.startPeriod, $1.startMinutes, $1.name)
         }
     }
 
-    private static func merge(primary: [CourseDraft], secondary: [CourseDraft], fillWeeks: Bool) -> [CourseDraft] {
-        var result = primary
-        for index in result.indices {
-            guard let match = secondary.first(where: { similar($0, result[index]) }) else { continue }
-            if result[index].classroom.isEmpty { result[index].classroom = match.classroom }
-            if result[index].teacher.isEmpty { result[index].teacher = match.teacher }
-            if fillWeeks, result[index].weeks.isEmpty, !match.weeks.isEmpty { result[index].weeks = match.weeks }
-            if result[index].name.count < match.name.count, !match.name.contains("@"), match.name.count >= 4 {
-                result[index].name = match.name
-            }
-            if result[index].startPeriod <= 0 { result[index].startPeriod = match.startPeriod }
-            if result[index].endPeriod <= 0 { result[index].endPeriod = match.endPeriod }
-            if result[index].endMinutes <= result[index].startMinutes {
-                result[index].startMinutes = match.startMinutes
-                result[index].endMinutes = match.endMinutes
-            }
-            result[index].complete(with: SharedSettings.periodSlots, preferPeriods: true)
+    private static func sameOccurrence(_ a: CourseDraft, _ b: CourseDraft) -> Bool {
+        guard a.weekday == b.weekday,
+              !a.ocrNameKey.isEmpty, a.ocrNameKey == b.ocrNameKey else { return false }
+        if !a.ocrRoomKey.isEmpty, !b.ocrRoomKey.isEmpty, a.ocrRoomKey != b.ocrRoomKey { return false }
+        if !a.weeks.isEmpty, !b.weeks.isEmpty, Set(a.weeks) != Set(b.weeks) { return false }
+        if a.startPeriod > 0, a.endPeriod >= a.startPeriod,
+           b.startPeriod > 0, b.endPeriod >= b.startPeriod {
+            return a.startPeriod == b.startPeriod && a.endPeriod == b.endPeriod
         }
-        for draft in secondary where !result.contains(where: { similar($0, draft) }) {
-            result.append(draft)
-        }
-        return dedupe(result).sorted { ($0.weekday, $0.startPeriod, $0.startMinutes) < ($1.weekday, $1.startPeriod, $1.startMinutes) }
-    }
-
-    private static func similar(_ a: CourseDraft, _ b: CourseDraft) -> Bool {
-        guard a.weekday == b.weekday else { return false }
-        let periodClose = a.startPeriod > 0 && b.startPeriod > 0 && abs(a.startPeriod - b.startPeriod) <= 2
-        let timeClose = a.startMinutes > 0 && b.startMinutes > 0 && abs(a.startMinutes - b.startMinutes) <= 50
-        guard periodClose || timeClose else { return false }
-        return namesSimilar(a.name, b.name) || (!a.classroom.isEmpty && a.classroom == b.classroom)
-    }
-
-    private static func namesSimilar(_ a: String, _ b: String) -> Bool {
-        let left = a.replacingOccurrences(of: #"\s"#, with: "", options: .regularExpression)
-        let right = b.replacingOccurrences(of: #"\s"#, with: "", options: .regularExpression)
-        if left.isEmpty || right.isEmpty { return false }
-        if left == right || left.contains(right) || right.contains(left) { return true }
-        return left.prefix(2) == right.prefix(2) && abs(left.count - right.count) <= 6
+        // Only compare clock times when a complete period pair is unavailable.
+        return a.endMinutes > a.startMinutes && b.endMinutes > b.startMinutes
+            && abs(a.startMinutes - b.startMinutes) <= 10
+            && abs(a.endMinutes - b.endMinutes) <= 10
     }
 
     private static func dedupe(_ drafts: [CourseDraft]) -> [CourseDraft] {

@@ -127,5 +127,19 @@ struct CourseDraft: Identifiable, Hashable {
                weeks: weeks)
     }
 
-    var dedupeKey: String { "\(name)|\(weekday)|\(startPeriod)|\(endPeriod)|\(classroom)" }
+    var ocrNameKey: String { Self.ocrComparisonKey(name) }
+    var ocrRoomKey: String { Self.ocrComparisonKey(classroom) }
+
+    private static func ocrComparisonKey(_ value: String) -> String {
+        value.folding(options: [.widthInsensitive, .caseInsensitive], locale: Locale(identifier: "en_US_POSIX"))
+            .filter { !$0.isWhitespace }
+    }
+
+    var dedupeKey: String {
+        let slot = startPeriod > 0 && endPeriod >= startPeriod
+            ? "period:\(startPeriod)-\(endPeriod)"
+            : "time:\(startMinutes)-\(endMinutes)"
+        let weekKey = Set(weeks).sorted().map(String.init).joined(separator: ",")
+        return "\(ocrNameKey)|\(weekday)|\(slot)|\(ocrRoomKey)|\(weekKey)"
+    }
 }

@@ -857,15 +857,20 @@ enum GridHeuristicParser {
         return SemesterCalendar.weekday(of: date)
     }
 
-    /// 同一天、同名、教室兼容且节次相连时合并。
+    /// 同一天、同名、同周次、教师不冲突、教室兼容且节次相连时合并。
     /// 超星常见 1-2 与 3-4 两格同课 → 合成 1-4；教室「231」与「2313」视为同一间（取更长）。
-    private static func mergeAdjacent(_ drafts: [CourseDraft], slots: [PeriodSlot]) -> [CourseDraft] {
+    static func mergeAdjacent(_ drafts: [CourseDraft], slots: [PeriodSlot]) -> [CourseDraft] {
         let sorted = drafts.sorted { ($0.weekday, $0.startPeriod, $0.startMinutes) < ($1.weekday, $1.startPeriod, $1.startMinutes) }
         var result: [CourseDraft] = []
         for draft in sorted {
             if var last = result.last,
                last.weekday == draft.weekday,
-               last.name == draft.name,
+               last.ocrNameKey == draft.ocrNameKey,
+               last.startPeriod > 0,
+               last.endPeriod >= last.startPeriod,
+               draft.endPeriod >= draft.startPeriod,
+               Set(last.weeks) == Set(draft.weeks),
+               last.teacher.isEmpty || draft.teacher.isEmpty || last.teacher == draft.teacher,
                roomsCompatible(last.classroom, draft.classroom),
                draft.startPeriod == last.endPeriod + 1 {
                 let mergedSpan = draft.endPeriod - last.startPeriod + 1
@@ -875,7 +880,7 @@ enum GridHeuristicParser {
                     last.endPeriod = draft.endPeriod
                     last.endMinutes = max(last.endMinutes, draft.endMinutes)
                     if last.classroom.count < draft.classroom.count { last.classroom = draft.classroom }
-                    if last.weeks.isEmpty { last.weeks = draft.weeks }
+                    if last.teacher.isEmpty { last.teacher = draft.teacher }
                     last.complete(with: slots, preferPeriods: true)
                     result[result.count - 1] = last
                     continue
