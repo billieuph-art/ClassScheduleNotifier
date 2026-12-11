@@ -983,66 +983,175 @@ private enum ListScheduleParserDay {
 }
 
 enum ICSParser {
-    static func parse(_ text: String) -> [CourseDraft] {
-        let unfolded = text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\n ", with: "")
-        let semesterStart = SharedSettings.semesterStart
-        let slots = SharedSettings.periodSlots
+    static func parse(_ text: String,
+                      calendar: Calendar = SemesterCalendar.calendar,
+                      semesterStart: Date = SharedSettings.semesterStart,
+                      slots: [PeriodSlot] = SharedSettings.periodSlots) -> [CourseDraft] {
+        let input = text.replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+            .replacingOccurrences(of: "\n[ \t]", with: "", options: .regularExpression)
+        let firstMonday = calendar.dateInterval(of: .weekOfYear, for: semesterStart)?.start
+            ?? calendar.startOfDay(for: semesterStart)
         var merged: [String: CourseDraft] = [:]
         var order: [String] = []
 
-        for block in unfolded.components(separatedBy: "BEGIN:VEVENT").dropFirst() {
-            var fields: [String: String] = [:]
-            for line in block.components(separatedBy: "\n") {
-                guard let colon = line.firstIndex(of: ":") else { continue }
-                let key = line[..<colon].split(separator: ";").first.map(String.init) ?? ""
-                fields[key] = String(line[line.index(after: colon)...])
-            }
-            guard let summary = fields["SUMMARY"], let start = date(fields["DTSTART"]), let end = date(fields["DTEND"]) else { continue }
-            let cal = SemesterCalendar.calendar
-            let startMinutes = cal.component(.hour, from: start) * 60 + cal.component(.minute, from: start)
-            let endMinutes = cal.component(.hour, from: end) * 60 + cal.component(.minute, from: end)
-            let weekday = SemesterCalendar.weekday(of: start)
-            let firstWeek = SemesterCalendar.weekNumber(of: start, semesterStart: semesterStart)
-            var weeks = [firstWeek]
-            if let rrule = fields["RRULE"], rrule.contains("FREQ=WEEKLY") {
-                let interval = value(of: "INTERVAL", in: rrule).flatMap { Int($0) } ?? 1
-                var count = value(of: "COUNT", in: rrule).flatMap { Int($0) } ?? 1
-                if let until = date(value(of: "UNTIL", in: rrule)) {
-                    count = (cal.dateComponents([.day], from: start, to: until).day ?? 0) / (7 * interval) + 1
+        for block in input.components(separatedBy: "BEGIN:VEVENT").dropFirst() {
+            let lines = block.components(separatedBy: "END:VEVENT")[0]
+                .components(separatedBy: "\n").compactMap(Property.init)
+            func field(_ key: String) -> Property? { lines.first { $0.name == key } }
+            guard field("STATUS")?.value.uppercased() != "CANCELLED",
+                  field("RECURRENCE-ID") == nil,
+                  let summary = field("SUMMARY")?.value, let startField = field("DTSTART"),
+                  let start = date(startField, fallback: calendar.timeZone),
+                  let endField = field("DTEND"),
+                  let end = date(endField, fallback: start.zone),
+                  end.value > start.value else { continue }
+
+            let room = unescape(field("LOCATION")?.value ?? "")
+            let name = unescape(summary)
+            var recurrenceCalendar = calendar
+            recurrenceCalendar.timeZone = start.zone
+            let exceptions = Set(lines.filter { $0.name == "EXDATE" }.flatMap { item in
+                item.value.split(separator: ",").compactMap {
+                    date(Property(name: item.name, value: String($0), parameters: item.parameters), fallback: start.zone)?.value
                 }
-                weeks = (0..<max(1, min(count, 30))).map { firstWeek + $0 * interval }
-            }
-            let unescape: (String) -> String = { $0.replacingOccurrences(of: "\\,", with: ",").replacingOccurrences(of: "\\n", with: " ") }
-            let key = "\(summary)|\(weekday)|\(startMinutes)"
-            if var existing = merged[key] {
-                existing.weeks = Array(Set(existing.weeks + weeks)).sorted()
-                merged[key] = existing
+            })
+
+            let eventStarts: [Date]
+            if let rule = field("RRULE")?.value {
+                eventStarts = weeklyStarts(start.value, rule: rule, calendar: recurrenceCalendar)
             } else {
-                var draft = CourseDraft(name: unescape(summary), classroom: unescape(fields["LOCATION"] ?? ""),
-                                        weekday: weekday, startMinutes: startMinutes, endMinutes: endMinutes,
-                                        weeks: weeks.filter { $0 >= 1 })
-                draft.complete(with: slots, preferPeriods: false)
-                merged[key] = draft
-                order.append(key)
+                eventStarts = [start.value]
+            }
+            let duration = end.value.timeIntervalSince(start.value)
+            for eventStart in eventStarts where !exceptions.contains(eventStart) {
+                let eventEnd = eventStart.addingTimeInterval(duration)
+                guard calendar.isDate(eventStart, inSameDayAs: eventEnd) else { continue }
+                let days = calendar.dateComponents([.day], from: firstMonday, to: calendar.startOfDay(for: eventStart)).day ?? -1
+                guard days >= 0 else { continue }
+                let week = days / 7 + 1
+                guard (1...30).contains(week) else { continue }
+                let rawDay = calendar.component(.weekday, from: eventStart)
+                let weekday = rawDay == 1 ? 7 : rawDay - 1
+                let startMinutes = minutes(eventStart, in: calendar)
+                let endMinutes = minutes(eventEnd, in: calendar)
+                let key = "\(name)|\(weekday)|\(startMinutes)|\(endMinutes)|\(room)"
+                if var existing = merged[key] {
+                    existing.weeks = Array(Set(existing.weeks + [week])).sorted()
+                    merged[key] = existing
+                } else {
+                    var draft = CourseDraft(name: name, classroom: room, weekday: weekday,
+                                            startMinutes: startMinutes, endMinutes: endMinutes, weeks: [week])
+                    draft.complete(with: slots, preferPeriods: false)
+                    if draft.canCommit {
+                        order.append(key)
+                        merged[key] = draft
+                    }
+                }
             }
         }
-        return order.compactMap { merged[$0] }.filter(\.isValid)
+        return order.compactMap { merged[$0] }
     }
 
-    private static func value(of key: String, in rrule: String) -> String? {
-        rrule.split(separator: ";").first { $0.hasPrefix(key + "=") }.map { String($0.dropFirst(key.count + 1)) }
-    }
+    private struct Property {
+        let name: String
+        let value: String
+        let parameters: [String: String]
 
-    private static func date(_ string: String?) -> Date? {
-        guard let string else { return nil }
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        let isUTC = string.hasSuffix("Z")
-        formatter.timeZone = isUTC ? TimeZone(identifier: "UTC") : .current
-        for format in ["yyyyMMdd'T'HHmmss'Z'", "yyyyMMdd'T'HHmmss", "yyyyMMdd"] {
-            formatter.dateFormat = format
-            if let d = formatter.date(from: string) { return d }
+        init(name: String, value: String, parameters: [String: String]) {
+            self.name = name; self.value = value; self.parameters = parameters
         }
-        return nil
+
+        init?(_ line: String) {
+            guard let colon = line.firstIndex(of: ":") else { return nil }
+            let keys = line[..<colon].split(separator: ";")
+            guard let name = keys.first else { return nil }
+            var parameters: [String: String] = [:]
+            for pair in keys.dropFirst() {
+                let parts = pair.split(separator: "=", maxSplits: 1)
+                if parts.count == 2 {
+                    parameters[parts[0].uppercased()] = String(parts[1]).trimmingCharacters(in: CharacterSet(charactersIn: "\""))
+                }
+            }
+            self.init(name: name.uppercased(), value: String(line[line.index(after: colon)...]), parameters: parameters)
+        }
+    }
+
+    private static func weeklyStarts(_ start: Date, rule: String, calendar: Calendar) -> [Date] {
+        var fields: [String: String] = [:]
+        for part in rule.uppercased().split(separator: ";") {
+            let pair = part.split(separator: "=", maxSplits: 1)
+            if pair.count == 2 { fields[String(pair[0])] = String(pair[1]) }
+        }
+        let supported: Set<String> = ["FREQ", "INTERVAL", "COUNT", "UNTIL", "BYDAY", "WKST"]
+        guard fields["FREQ"] == "WEEKLY", Set(fields.keys).isSubset(of: supported) else { return [] }
+        let interval = fields["INTERVAL"].map { Int($0) ?? 0 } ?? 1
+        let limit = fields["COUNT"].map { Int($0) ?? 0 } ?? 240
+        guard (1...52).contains(interval), limit > 0 else { return [] }
+        let until = fields["UNTIL"].flatMap {
+            date(Property(name: "UNTIL", value: $0, parameters: [:]), fallback: calendar.timeZone)?.value
+        }
+        if fields["UNTIL"] != nil, until == nil { return [] }
+        let weekdayCode: [String: Int] = ["SU": 1, "MO": 2, "TU": 3, "WE": 4, "TH": 5, "FR": 6, "SA": 7]
+        var c = calendar
+        if let wkst = fields["WKST"] {
+            guard let mapped = weekdayCode[wkst] else { return [] }
+            c.firstWeekday = mapped
+        } else { c.firstWeekday = 2 }
+        let first = c.component(.weekday, from: start)
+        var days = [first]
+        if let byDay = fields["BYDAY"] {
+            let codes = byDay.split(separator: ",").map(String.init)
+            days = codes.compactMap { weekdayCode[$0] }
+            guard !days.isEmpty, days.count == codes.count, days.contains(first) else { return [] }
+        }
+        guard let monday = c.dateInterval(of: .weekOfYear, for: start)?.start else { return [] }
+        let offsets = Set(days.map { ($0 - c.firstWeekday + 7) % 7 }).sorted()
+        let clock = c.dateComponents([.hour, .minute, .second], from: start)
+        var result: [Date] = []
+        for i in 0..<120 {
+            if result.count >= min(limit, 240) { break }
+            for offset in offsets {
+                guard let day = c.date(byAdding: .day, value: i * interval * 7 + offset, to: monday),
+                      let occurrence = c.date(bySettingHour: clock.hour ?? 0, minute: clock.minute ?? 0, second: clock.second ?? 0, of: day),
+                      occurrence >= start else { continue }
+                if let until, occurrence > until { return result }
+                result.append(occurrence)
+                if result.count >= min(limit, 240) { break }
+            }
+        }
+        return result
+    }
+
+    private static func date(_ property: Property, fallback: TimeZone) -> (value: Date, zone: TimeZone)? {
+        let raw = property.value
+        let zone: TimeZone
+        if raw.hasSuffix("Z") {
+            zone = TimeZone(secondsFromGMT: 0)!
+        } else if let tzid = property.parameters["TZID"] {
+            guard let explicit = TimeZone(identifier: tzid) else { return nil }
+            zone = explicit
+        } else { zone = fallback }
+        guard raw.range(of: #"^\d{8}T\d{6}Z?$"#, options: .regularExpression) != nil else { return nil }
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.calendar = Calendar(identifier: .gregorian)
+        f.timeZone = zone
+        f.dateFormat = raw.hasSuffix("Z") ? "yyyyMMdd'T'HHmmss'Z'" : "yyyyMMdd'T'HHmmss"
+        f.isLenient = false
+        guard let parsed = f.date(from: raw) else { return nil }
+        return (parsed, zone)
+    }
+
+    private static func minutes(_ date: Date, in calendar: Calendar) -> Int {
+        calendar.component(.hour, from: date) * 60 + calendar.component(.minute, from: date)
+    }
+
+    private static func unescape(_ value: String) -> String {
+        value.replacingOccurrences(of: "\\,", with: ",")
+            .replacingOccurrences(of: "\\;", with: ";")
+            .replacingOccurrences(of: "\\n", with: " ")
+            .replacingOccurrences(of: "\\N", with: " ")
+            .replacingOccurrences(of: "\\\\", with: "\\")
     }
 }

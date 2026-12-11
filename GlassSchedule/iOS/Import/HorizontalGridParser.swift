@@ -150,7 +150,7 @@ enum HorizontalGridParser {
         return ExplicitGridScan(drafts: result, hasUnlabeledCells: hasUnlabeledCells)
     }
 
-    private static func explicitDayLabel(_ text: String) -> Int? {
+    static func explicitDayLabel(_ text: String) -> Int? {
         let pattern = #"^(?:(?:周|週|星期|礼拜|禮拜)\s*[一二三四五六日天]|Mon(?:day)?|Tue(?:sday)?|Wed(?:nesday)?|Thu(?:rsday)?|Fri(?:day)?|Sat(?:urday)?|Sun(?:day)?)(?:\s+\d{1,2}[/.-]\d{1,2})?$"#
         guard text.range(of: pattern, options: [.regularExpression, .caseInsensitive]) != nil else { return nil }
         let normalized = text.replacingOccurrences(of: "週", with: "周")

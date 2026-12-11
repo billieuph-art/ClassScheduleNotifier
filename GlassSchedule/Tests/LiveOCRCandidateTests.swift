@@ -165,6 +165,60 @@ enum LiveOCRCandidateTests {
               Set(timedGrid.drafts.map(\.endMinutes)) == Set([579,768]),
               "nonstandard printed clock headers retain exact times, not nearest defaults")
 
+        var campus = SemesterCalendar.calendar
+        campus.timeZone = TimeZone(identifier: "Asia/Shanghai")!
+        let term = ISO8601DateFormatter().date(from: "2026-12-07T00:00:00+08:00")!
+        let calendarText = """
+        BEGIN:VCALENDAR
+        BEGIN:VEVENT
+        UID:odd
+        SUMMARY:环境经济学
+        LOCATION:A611
+        DTSTART;TZID=Asia/Shanghai:20261207T082700
+        DTEND;TZID=Asia/Shanghai:20261207T093900
+        RRULE:FREQ=WEEKLY;INTERVAL=2;COUNT=4
+        EXDATE;TZID=Asia/Shanghai:20261221T082700
+        END:VEVENT
+        BEGIN:VEVENT
+        UID:even
+        SUMMARY:公共管理学
+        LOCATION:B722
+        DTSTART:20261214T002700Z
+        DTEND:20261214T013900Z
+        RRULE:FREQ=WEEKLY;INTERVAL=2;COUNT=3
+        END:VEVENT
+        BEGIN:VEVENT
+        UID:bad-interval
+        SUMMARY:无效重复规则
+        DTSTART:20261207T002700Z
+        DTEND:20261207T013900Z
+        RRULE:FREQ=WEEKLY;INTERVAL=0;UNTIL=20261228T002700Z
+        END:VEVENT
+        END:VCALENDAR
+        """
+        let importedCalendar = ICSParser.parse(calendarText, calendar: campus, semesterStart: term)
+        check(importedCalendar.count == 2 &&
+              importedCalendar.contains { $0.name == "环境经济学" && $0.classroom == "A611" &&
+                  $0.weeks == [1,5,7] && $0.weekday == 1 && $0.startMinutes == 507 && $0.endMinutes == 579 } &&
+              importedCalendar.contains { $0.name == "公共管理学" && $0.weeks == [2,4,6] && $0.startMinutes == 507 },
+              "calendar import honors timezone, odd/even weeks, cancelled occurrences and exact time")
+
+        let multiDay = """
+        BEGIN:VEVENT
+        UID:multi-day
+        SUMMARY:通信原理
+        LOCATION:C514
+        DTSTART;TZID=America/New_York:20261207T120000
+        DTEND;TZID=America/New_York:20261207T130000
+        RRULE:FREQ=WEEKLY;BYDAY=MO,WE;COUNT=3
+        END:VEVENT
+        """
+        let importedDays = ICSParser.parse(multiDay, calendar: campus, semesterStart: term)
+        check(importedDays.count == 2 && importedDays.allSatisfy { $0.startMinutes == 60 && $0.endMinutes == 120 }
+              && importedDays.contains { $0.weekday == 2 && $0.weeks == [1,2] }
+              && importedDays.contains { $0.weekday == 4 && $0.weeks == [1] },
+              "weekly calendar recurrence handles multiple weekdays and timezone crossing midnight")
+
         // These positioned text tokens were captured from Apple Vision
         // using generated schedules, not manually idealized bounding boxes.
         do {

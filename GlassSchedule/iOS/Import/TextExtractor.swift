@@ -1,4 +1,5 @@
 import Foundation
+import CoreImage
 import PDFKit
 import UIKit
 import UniformTypeIdentifiers
@@ -7,11 +8,15 @@ import Vision
 enum ImportError: LocalizedError {
     case unreadable
     case empty
+    case emptyCalendar
+    case tooManyPDFPages
 
     var errorDescription: String? {
         switch self {
         case .unreadable: "无法读取该文件"
         case .empty: "没有识别到任何文字，请换一张更清晰的截图"
+        case .emptyCalendar: "这个日历没有可导入的课程。请检查事件时间、周次规则和当前学期设置。"
+        case .tooManyPDFPages: "这个 PDF 超过 24 页。请拆成每份不超过 24 页后再导入，避免漏掉后面的课程。"
         }
     }
 }
@@ -39,7 +44,9 @@ enum TextExtractor {
             ?? String(data: data, encoding: String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue))))
             ?? ""
         if url.pathExtension.lowercased() == "ics" {
-            return ExtractedDocument(plainText: text, icsCourses: ICSParser.parse(text))
+            let courses = ICSParser.parse(text)
+            guard !courses.isEmpty else { throw ImportError.emptyCalendar }
+            return ExtractedDocument(plainText: text, icsCourses: courses)
         }
         if type.conforms(to: .html) {
             return ExtractedDocument(plainText: stripHTML(text))
@@ -62,8 +69,96 @@ enum TextExtractor {
             || (teacherLabels >= 8 && roomLabels < teacherLabels) {
             items = await recoverDenseText(cgImage, initial: items)
         }
+        items = await recoverWeekdayGaps(cgImage, initial: items, page: 0)
         guard !items.isEmpty else { throw ImportError.empty }
         return ExtractedDocument(items: items, plainText: "")
+    }
+
+    /// Retry a cropped region between visible weekday labels. The geometry
+    /// only tells us where to look: a missing day is never created unless
+    /// Vision reads its actual printed label inside that region.
+    private static func recoverWeekdayGaps(_ image: CGImage, initial: [TextItem], page: Int) async -> [TextItem] {
+        let known = initial.compactMap { item in
+            HorizontalGridParser.explicitDayLabel(item.text.trimmingCharacters(in: .whitespacesAndNewlines))
+                .map { ($0, item.rect) }
+        }.sorted { $0.0 < $1.0 }
+        guard known.count >= 3, Set(known.map(\.0)).count == known.count else { return initial }
+        let first = known[0].1, last = known[known.count - 1].1
+        let dx = last.midX - first.midX, dy = last.midY - first.midY
+        let across = dx >= 0.24 && abs(dy) < 0.15 && first.midY < 0.30 && last.midY < 0.30
+        let down = dy >= 0.24 && abs(dx) < 0.15 && first.midX < 0.24 && last.midX < 0.24
+        guard across != down else { return initial }
+        func axis(_ r: CGRect) -> CGFloat { across ? r.midX : r.midY }
+        guard zip(known, known.dropFirst()).allSatisfy({ axis($0.1) < axis($1.1) }) else { return initial }
+        let w = CGFloat(image.width), h = CGFloat(image.height)
+        let full = CGRect(x: 0, y: 0, width: w, height: h)
+        var out = initial
+        for (left, right) in zip(known, known.dropFirst()) where right.0 > left.0 + 1 {
+            let distance = axis(right.1) - axis(left.1)
+            let spacing = distance / CGFloat(right.0 - left.0)
+            guard spacing > 0.045 else { continue }
+            for day in (left.0 + 1)..<right.0 {
+                if Task.isCancelled { return out }
+                let fraction = CGFloat(day - left.0) / CGFloat(right.0 - left.0)
+                let x = left.1.midX + (right.1.midX - left.1.midX) * fraction
+                let y = left.1.midY + (right.1.midY - left.1.midY) * fraction
+                let width = across ? min(spacing * 0.84, 0.13) : min(max(left.1.width, right.1.width) * 2.5, 0.13)
+                let height = across ? min(max(left.1.height, right.1.height) * 2.7, 0.10) : min(spacing * 0.84, 0.13)
+                let crop = CGRect(x: (x - width / 2) * w, y: (y - height / 2) * h,
+                                  width: width * w, height: height * h).integral.intersection(full)
+                guard !crop.isNull, let tile = image.cropping(to: crop) else { continue }
+                let input = magnifyHeader(tile) ?? tile
+                guard let seen = try? await recognize(input, page: page),
+                      var actual = seen.first(where: {
+                          HorizontalGridParser.explicitDayLabel($0.text.trimmingCharacters(in: .whitespacesAndNewlines)) == day
+                      }) else { continue }
+                actual.rect = CGRect(x: (crop.minX + actual.rect.minX * crop.width) / w,
+                                     y: (crop.minY + actual.rect.minY * crop.height) / h,
+                                     width: actual.rect.width * crop.width / w,
+                                     height: actual.rect.height * crop.height / h)
+                out.append(actual)
+            }
+        }
+        if across, known.contains(where: { item in item.0 > known[0].0 &&
+                !known.contains(where: { $0.0 == item.0 - 1 }) }),
+           let rescanned = await straightenWeekdayRow(image, first: first, last: last, page: page, original: out) {
+            return rescanned
+        }
+        return OCRCleanup.dedupeItems(out)
+    }
+
+    private static func magnifyHeader(_ image: CGImage) -> CGImage? {
+        let factor = min(4, max(1, 960 / max(image.width, image.height)))
+        guard factor > 1,
+              let ctx = CGContext(data: nil, width: image.width * factor, height: image.height * factor,
+                                  bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        ctx.interpolationQuality = .high
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: ctx.width, height: ctx.height))
+        return ctx.makeImage()
+    }
+
+    private static func straightenWeekdayRow(_ image: CGImage, first: CGRect, last: CGRect,
+                                              page: Int, original: [TextItem]) async -> [TextItem]? {
+        // CI coordinates have a bottom-left origin, so a positive tilt in
+        // the OCR top-left coordinates is countered by a positive CI rotation.
+        let rise = (last.midY - first.midY) * CGFloat(image.height)
+        let run = (last.midX - first.midX) * CGFloat(image.width)
+        let angle = atan2(rise, run)
+        guard abs(angle) >= 0.023, abs(angle) <= 0.22, !Task.isCancelled else { return nil }
+        let rotated = CIImage(cgImage: image).transformed(by: CGAffineTransform(rotationAngle: angle))
+        let canvas = rotated.extent.integral
+        let background = CIImage(color: .white).cropped(to: canvas)
+        guard let straight = CIContext().createCGImage(rotated.composited(over: background), from: canvas),
+              let recognized = try? await recognize(straight, page: page),
+              recognized.count * 10 >= original.count * 9 else { return nil }
+        func labels(_ items: [TextItem]) -> Set<Int> {
+            Set(items.compactMap { HorizontalGridParser.explicitDayLabel($0.text.trimmingCharacters(in: .whitespacesAndNewlines)) })
+        }
+        let existing = labels(original), rescanned = labels(recognized)
+        // Only substitute the new coordinate system if it reads strictly
+        // more weekday evidence and preserves every already-visible header.
+        return rescanned.isStrictSuperset(of: existing) ? recognized : nil
     }
 
     private static func recoverDenseText(_ image: CGImage, initial: [TextItem]) async -> [TextItem] {
@@ -121,21 +216,98 @@ enum TextExtractor {
     /// PDF 同时读取文字层，并把每页渲染成图片做 OCR 以保留表格布局（扫描版 PDF 也能识别）。
     private static func extractPDF(_ url: URL) async throws -> ExtractedDocument {
         guard let pdf = PDFDocument(url: url) else { throw ImportError.unreadable }
+        guard pdf.pageCount <= 24 else { throw ImportError.tooManyPDFPages }
         var document = ExtractedDocument()
         var texts: [String] = []
-        for index in 0..<min(pdf.pageCount, 6) {
+        for index in 0..<pdf.pageCount {
+            try Task.checkCancellation()
             guard let page = pdf.page(at: index) else { continue }
             if let text = page.string, !text.isEmpty { texts.append(text) }
             let bounds = page.bounds(for: .mediaBox)
             let scale = max(1, 2400 / max(bounds.width, bounds.height))
             let image = page.thumbnail(of: CGSize(width: bounds.width * scale, height: bounds.height * scale), for: .mediaBox)
+            let native = positionedPDFText(page, index: index)
             if let cg = image.cgImage {
-                document.items += try await recognize(cg, page: index)
+                let initial = try await recognize(cg, page: index)
+                let optical = await recoverWeekdayGaps(cg, initial: initial, page: index)
+                document.items += preferPDFText(native, adding: optical)
+            } else {
+                document.items += native
             }
         }
         document.plainText = texts.joined(separator: "\n")
         if document.items.isEmpty && document.plainText.isEmpty { throw ImportError.empty }
         return document
+    }
+
+    /// A selectable PDF contains the characters exactly as written, together
+    /// with their page coordinates. Split lines at large visual gaps so PDFKit
+    /// joining cells on the same row doesn't erase the weekday columns.
+    private static func positionedPDFText(_ page: PDFPage, index: Int) -> [TextItem] {
+        guard page.rotation == 0, let value = page.string else { return [] }
+        let string = value as NSString
+        let bounds = page.bounds(for: .mediaBox)
+        // A bounded fallback for unusual PDFs with huge/hidden text layers.
+        guard string.length <= 8_000, bounds.width > 0, bounds.height > 0 else { return [] }
+        var runs: [TextItem] = []
+        var text = ""
+        var box = CGRect.null
+        var previous = CGRect.null
+        var pendingSpace = false
+        func flush() {
+            if !text.isEmpty, !box.isNull {
+                let x = (box.minX - bounds.minX) / bounds.width
+                let y = 1 - (box.maxY - bounds.minY) / bounds.height
+                let rect = CGRect(x: x, y: y, width: box.width / bounds.width, height: box.height / bounds.height)
+                if rect.midX >= 0, rect.midX <= 1, rect.midY >= 0, rect.midY <= 1 {
+                    runs.append(TextItem(text: text, rect: rect, page: index))
+                }
+            }
+            text = ""
+            box = .null
+            previous = .null
+            pendingSpace = false
+        }
+        var offset = 0
+        while offset < string.length {
+            let range = string.rangeOfComposedCharacterSequence(at: offset)
+            offset = NSMaxRange(range)
+            let character = string.substring(with: range)
+            if character.rangeOfCharacter(from: .newlines) != nil { flush(); continue }
+            if character.trimmingCharacters(in: .whitespaces).isEmpty { pendingSpace = true; continue }
+            guard let selection = page.selection(for: range) else { continue }
+            let glyph = selection.bounds(for: page)
+            guard glyph.width > 0, glyph.height > 0, !glyph.isNull else { continue }
+            if !previous.isNull {
+                let size = max(glyph.height, previous.height)
+                if abs(glyph.midY - previous.midY) > size * 0.55
+                    || glyph.minX < previous.minX - size * 0.35
+                    || glyph.minX - previous.maxX > size * 1.25 {
+                    flush()
+                }
+            }
+            if pendingSpace && !text.isEmpty { text += " " }
+            text += character
+            box = box.union(glyph)
+            previous = glyph
+            pendingSpace = false
+        }
+        flush()
+        return OCRCleanup.dedupeItems(runs)
+    }
+
+    private static func preferPDFText(_ native: [TextItem], adding optical: [TextItem]) -> [TextItem] {
+        guard native.count >= 4 else { return optical.isEmpty ? native : optical }
+        let extra = optical.filter { read in
+            !native.contains { original in
+                let common = original.rect.intersection(read.rect)
+                guard !common.isNull else { return false }
+                let minimumWidth = min(original.rect.width, read.rect.width)
+                let minimumHeight = min(original.rect.height, read.rect.height)
+                return common.width >= minimumWidth * 0.53 && common.height >= minimumHeight * 0.51
+            }
+        }
+        return OCRCleanup.dedupeItems(native + extra)
     }
 
     static func recognize(_ cgImage: CGImage, page: Int) async throws -> [TextItem] {
