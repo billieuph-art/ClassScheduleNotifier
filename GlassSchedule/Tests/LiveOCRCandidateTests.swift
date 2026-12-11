@@ -114,6 +114,41 @@ enum LiveOCRCandidateTests {
         check(imported.contains { $0.name == "机械制造基础" && $0.weekday == 3 && $0.classroom == "教三楼501" },
               "production importer retains the third weekday's class")
 
+        // These positioned text tokens were captured from Vision on iOS
+        // using generated schedules, not manually idealized bounding boxes.
+        do {
+            let url = URL(fileURLWithPath: "Tests/Fixtures/ocr-grid-matrix.json")
+            let cases = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [[String: Any]] ?? []
+            check(cases.count == 7, "loads seven captured grid OCR layouts")
+            for testCase in cases {
+                let layout = testCase["layout"] as? String ?? "unknown"
+                let raw = testCase["tokens"] as? [[Any]] ?? []
+                let items = raw.compactMap { item -> TextItem? in
+                    guard item.count == 5, let text = item[0] as? String, let x = item[1] as? Double,
+                          let y = item[2] as? Double, let width = item[3] as? Double,
+                          let height = item[4] as? Double else { return nil }
+                    return TextItem(text: text, rect: CGRect(x: x - width / 2, y: y - height / 2,
+                                                            width: width, height: height), page: 0)
+                }
+                func key(_ name: String, _ teacher: String, _ room: String, _ day: Int, _ start: Int, _ end: Int) -> String {
+                    [name, teacher, room.replacingOccurrences(of: " ", with: ""), String(day), String(start), String(end)]
+                        .joined(separator: "|")
+                }
+                let gold = (testCase["expected"] as? [[String: Any]] ?? []).compactMap { row -> String? in
+                    guard let name = row["name"] as? String, let teacher = row["teacher"] as? String,
+                          let room = row["room"] as? String, let day = row["weekday"] as? Int,
+                          let start = row["start"] as? Int, let end = row["end"] as? Int else { return nil }
+                    return key(name, teacher, room, day, start, end)
+                }
+                let actual = await ScheduleImporter.parse(ExtractedDocument(items: items)).drafts
+                let keys = actual.map { key($0.name, $0.teacher, $0.classroom, $0.weekday, $0.startPeriod, $0.endPeriod) }
+                check(!gold.isEmpty && keys.sorted() == gold.sorted(),
+                      "captured \(layout): exact name, teacher, classroom and slot with no false courses")
+            }
+        } catch {
+            check(false, "could not read OCR fixture: \(error)")
+        }
+
         if failures != 0 { exit(1) }
     }
 }

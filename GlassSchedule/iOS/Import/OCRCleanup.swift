@@ -92,7 +92,10 @@ enum OCRCleanup {
         // 去掉「1水利工」「3水利工」这类节次数字前缀
         t = t.replacingOccurrences(of: #"^\d{1,2}(?=[\p{Han}])"#, with: "", options: .regularExpression)
         t = t.replacingOccurrences(of: #"\s+"#, with: "", options: .regularExpression)
-        return t
+        // “士/土” differ by the length of one stroke; only correct the
+        // unambiguous construction term, not occurrences in names/rooms.
+        return t.replacingOccurrences(of: "混凝士", with: "混凝土")
+            .replacingOccurrences(of: "測量", with: "测量")
     }
 
     static func sanitizeClassroom(_ raw: String) -> String {

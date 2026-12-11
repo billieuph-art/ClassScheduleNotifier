@@ -119,6 +119,14 @@ enum ScheduleImporter {
     }
 
     private static func ruleBasedDrafts(items: [TextItem], plain: String, slots: [PeriodSlot]) -> [CourseDraft] {
+        // The intersection of two verified axes is stronger evidence than
+        // an alternative parser guessing a different row/column from the same text.
+        if let explicit = HorizontalGridParser.parseExplicitGrid(items, slots: slots) {
+            let clean = dedupe(explicit.filter(isAcceptableDraft))
+            if clean.count >= 2, clean.count == explicit.count {
+                return standardizeIsolatedTeacherVariants(clean, items: items)
+            }
+        }
         // 四种版式并行：星期列网格、星期行网格、列表、时间轴；分别解析后按质量选优。
         let horizontal = HorizontalGridParser.parse(items, slots: slots)
         let list = ListScheduleParser.parse(items, slots: slots)
@@ -198,6 +206,31 @@ enum ScheduleImporter {
             drafts = fuseCandidates(primary: drafts, secondary: second.1)
         }
         return drafts.filter(isAcceptableDraft)
+    }
+
+    /// Vision occasionally mixes one traditional glyph into a repeated name
+    /// in a clearly simplified table. Only standardize a one-off variant if
+    /// the exact simplified spelling is independently present in >=3 cells.
+    /// A unique name, or one written consistently in traditional script, is
+    /// left alone rather than inferred from another teacher.
+    private static func standardizeIsolatedTeacherVariants(_ drafts: [CourseDraft], items: [TextItem]) -> [CourseDraft] {
+        let simplifiedLabels = items.filter { $0.text.contains("教师:") || $0.text.contains("教师：") }.count
+        let traditionalLabels = items.filter { $0.text.contains("教師:") || $0.text.contains("教師：") }.count
+        guard simplifiedLabels >= 10, simplifiedLabels >= 4 * traditionalLabels else { return drafts }
+        let teacherCounts = Dictionary(grouping: drafts.filter { !$0.teacher.isEmpty }, by: \.teacher)
+            .mapValues(\.count)
+        let transform = StringTransform("Traditional-Simplified")
+        return drafts.map { value in
+            let original = value.teacher
+            guard teacherCounts[original] == 1,
+                  let standardized = original.applyingTransform(transform, reverse: false), standardized != original,
+                  original.count == standardized.count,
+                  zip(original, standardized).filter({ $0.0 != $0.1 }).count == 1,
+                  (teacherCounts[standardized] ?? 0) >= 3 else { return value }
+            var corrected = value
+            corrected.teacher = standardized
+            return corrected
+        }
     }
 
     private static func isAcceptableDraft(_ draft: CourseDraft) -> Bool {

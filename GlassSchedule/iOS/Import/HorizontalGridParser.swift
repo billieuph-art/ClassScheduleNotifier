@@ -26,6 +26,98 @@ enum HorizontalGridParser {
         return deduplicate(result)
     }
 
+    /// With both axes explicitly labeled, assign tokens to a weekday/period
+    /// intersection before reading text. The same cell parser handles either orientation.
+    /// Return nil for ambiguous axes so the existing sparse/list fallbacks can run.
+    static func parseExplicitGrid(_ items: [TextItem], slots: [PeriodSlot]) -> [CourseDraft]? {
+        let pages = Set(items.map(\.page)).sorted()
+        guard !pages.isEmpty else { return nil }
+        var drafts: [CourseDraft] = []
+        for page in pages {
+            guard let result = explicitPage(OCRCleanup.dedupeItems(items.filter { $0.page == page }), slots: slots)
+            else { return nil }
+            drafts += result
+        }
+        return deduplicate(drafts)
+    }
+
+    private static func explicitPage(_ items: [TextItem], slots: [PeriodSlot]) -> [CourseDraft]? {
+        func trim(_ item: TextItem) -> String { item.text.trimmingCharacters(in: .whitespacesAndNewlines) }
+        func day(_ item: TextItem) -> Int? {
+            let text = trim(item)
+            let pattern = #"^(?:周|星期|礼拜)\s*[一二三四五六日天](?:\s+\d{1,2}[/.-]\d{1,2})?$"#
+            guard text.range(of: pattern, options: .regularExpression) != nil else { return nil }
+            return WeekdayName.detect(in: text.replacingOccurrences(of: " ", with: ""))
+        }
+        func period(_ item: TextItem) -> (Int, Int)? {
+            let text = trim(item)
+            guard text.hasPrefix("第") || text.hasSuffix("节") else { return nil }
+            return parsePeriodRange(text)
+        }
+        let days = items.compactMap { item in day(item).map { ($0, item) } }
+        let periods = items.compactMap { item in period(item).map { ($0, item) } }
+        guard days.count >= 2, periods.count >= 2, Set(days.map(\.0)).count == days.count else { return nil }
+
+        func span(_ values: [CGFloat]) -> CGFloat { (values.max() ?? 0) - (values.min() ?? 0) }
+        let dayX = span(days.map { $0.1.rect.midX })
+        let dayY = span(days.map { $0.1.rect.midY })
+        let periodX = span(periods.map { $0.1.rect.midX })
+        let periodY = span(periods.map { $0.1.rect.midY })
+        let daysDown = dayX < 0.055 && dayY > 0.11 && periodY < 0.055 && periodX > 0.11
+        let daysAcross = dayY < 0.055 && dayX > 0.11 && periodX < 0.055 && periodY > 0.11
+        guard daysDown != daysAcross else { return nil }
+
+        func x(_ item: TextItem) -> CGFloat { item.rect.midX }
+        func y(_ item: TextItem) -> CGFloat { item.rect.midY }
+        let leftLabels = daysDown ? days.map(\.1) : periods.map(\.1)
+        let topLabels = daysDown ? periods.map(\.1) : days.map(\.1)
+        guard let left = leftLabels.map(x).max(), let top = topLabels.map(y).max(),
+              let firstCol = topLabels.map(x).min(), let firstRow = leftLabels.map(y).min(),
+              firstCol - left > 0.04, firstRow - top > 0.04 else { return nil }
+        let byDay = days.sorted { (daysDown ? y($0.1) : x($0.1)) < (daysDown ? y($1.1) : x($1.1)) }
+        let byPeriod = periods.sorted { (daysDown ? x($0.1) : y($0.1)) < (daysDown ? x($1.1) : y($1.1)) }
+        for i in 1..<byDay.count where byDay[i].0 <= byDay[i-1].0 { return nil }
+        for i in 1..<byPeriod.count where byPeriod[i].0.0 <= byPeriod[i-1].0.1 { return nil }
+
+        // Separate headers from the body; bounds are centered on neighboring
+        // anchors, so a wrapped title remains in the original course cell.
+        let xCenters = topLabels.map(x).sorted()
+        let yCenters = leftLabels.map(y).sorted()
+        func index(for value: CGFloat, in centers: [CGFloat]) -> Int? {
+            guard let first = centers.first, let last = centers.last,
+                  value >= first - (centers[1] - first) * 0.52,
+                  value <= last + (last - centers[centers.count - 2]) * 0.52
+            else { return nil }
+            return centers.indices.min { abs(centers[$0] - value) < abs(centers[$1] - value) }
+        }
+        var cells: [Int: [TextItem]] = [:]
+        var bodyRoomKeys = Set<String>()
+        for item in items where x(item) > left && y(item) > top {
+            if day(item) != nil || period(item) != nil { continue }
+            if let room = extractClassroomFragment(from: trim(item)) { bodyRoomKeys.insert(OCRCleanup.sanitizeClassroom(room.value)) }
+            guard let col = index(for: x(item), in: xCenters), let row = index(for: y(item), in: yCenters)
+            else { continue }
+            cells[row * xCenters.count + col, default: []].append(item)
+        }
+        var result: [CourseDraft] = []
+        for (key, cell) in cells.sorted(by: { $0.key < $1.key }) {
+            let col = key % xCenters.count, row = key / xCenters.count
+            let day = byDay[daysDown ? row : col].0
+            let period = byPeriod[daysDown ? col : row].0
+            let column = Column(x: xCenters[col], band: 0...1, periods: period, times: nil)
+            if let draft = parseCell(cell, weekday: day, column: column, slots: slots) {
+                result.append(draft)
+            }
+        }
+        // Prefer geometry only when multiple cells independently confirm the
+        // structure; don't suppress recovery on partially labeled screenshots.
+        let supported = result.filter { !$0.classroom.isEmpty || !$0.teacher.isEmpty }
+        let matchedRooms = Set(result.map(\.classroom)).intersection(bodyRoomKeys)
+        guard supported.count >= 2, supported.count * 3 >= result.count * 2,
+              matchedRooms.count * 4 >= bodyRoomKeys.count * 3 else { return nil }
+        return result
+    }
+
     private static func parsePage(_ items: [TextItem], slots: [PeriodSlot]) -> [CourseDraft] {
         guard items.count >= 4 else { return [] }
         let dayItems = items.compactMap { item -> (Int, TextItem)? in
@@ -195,6 +287,9 @@ enum HorizontalGridParser {
         var nameParts: [String] = []
         var time = column.times
 
+        // An explicitly labeled teacher is stronger evidence than a short
+        // Han-character line. Short preceding lines can be a wrapped title.
+        let hasExplicitTeacher = lines.contains { splitInlineTeacher($0) != nil }
         var skipNextRoomNumber = false
         for (lineIndex, raw) in lines.enumerated() {
             var line = raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -251,7 +346,7 @@ enum HorizontalGridParser {
                 continue
             }
             if ScheduleJunk.isNonCourseText(line) { continue }
-            if OCRCleanup.looksLikePersonNameOnly(line) {
+            if !hasExplicitTeacher && OCRCleanup.looksLikePersonNameOnly(line) {
                 if teacher.isEmpty { teacher = line }
                 continue
             }

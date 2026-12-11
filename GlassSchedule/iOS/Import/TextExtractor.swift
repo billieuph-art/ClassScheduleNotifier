@@ -49,9 +49,58 @@ enum TextExtractor {
 
     static func extract(image: UIImage) async throws -> ExtractedDocument {
         guard let cgImage = image.normalizedCGImage() else { throw ImportError.unreadable }
-        let items = try await recognize(cgImage, page: 0)
+        var items = try await recognize(cgImage, page: 0)
+        // On tall, text-heavy screenshots Vision can drop small text near an
+        // edge. Retry overlapping strips and bring their positions back into
+        // the original image coordinate system before building the grid.
+        if cgImage.height > cgImage.width, items.count >= 50 {
+            items = await recoverDensePortraitText(cgImage, initial: items)
+        }
         guard !items.isEmpty else { throw ImportError.empty }
         return ExtractedDocument(items: items, plainText: "")
+    }
+
+    private static func recoverDensePortraitText(_ image: CGImage, initial: [TextItem]) async -> [TextItem] {
+        let w = CGFloat(image.width), h = CGFloat(image.height)
+        let full = CGRect(x: 0, y: 0, width: w, height: h)
+        let regions = [
+            CGRect(x: 0, y: 0, width: w, height: h * 0.44),
+            CGRect(x: 0, y: h * 0.28, width: w, height: h * 0.44),
+            CGRect(x: 0, y: h * 0.56, width: w, height: h * 0.44),
+        ]
+        var output = initial
+        for region in regions {
+            if Task.isCancelled { break }
+            let crop = region.integral.intersection(full)
+            guard let image = image.cropping(to: crop),
+                  let found = try? await recognize(image, page: 0) else { continue }
+            for var item in found {
+                // Ignore partial lines touching an artificial crop edge.
+                guard (crop.minY == 0 || item.rect.minY > 0.025),
+                      (crop.maxY == h || item.rect.maxY < 0.975) else { continue }
+                item.rect = CGRect(x: (crop.minX + item.rect.minX * crop.width) / w,
+                                   y: (crop.minY + item.rect.minY * crop.height) / h,
+                                   width: item.rect.width * crop.width / w,
+                                   height: item.rect.height * crop.height / h)
+                let overlap = output.indices.filter { i in
+                    let old = output[i].rect
+                    let shared = old.intersection(item.rect)
+                    return !shared.isNull && shared.width > min(old.width, item.rect.width) * 0.67
+                        && shared.height > min(old.height, item.rect.height) * 0.67
+                }
+                if overlap.isEmpty {
+                    output.append(item)
+                } else if overlap.count == 1, let i = overlap.first,
+                          item.confidence > output[i].confidence + 0.12,
+                          item.rect.width >= output[i].rect.width * 0.8,
+                          item.text.count >= output[i].text.count {
+                    // Don't concatenate competing spellings or overwrite a
+                    // full-image line with a shorter fragment of that line.
+                    output[i] = item
+                }
+            }
+        }
+        return OCRCleanup.dedupeItems(output)
     }
 
     /// PDF 同时读取文字层，并把每页渲染成图片做 OCR 以保留表格布局（扫描版 PDF 也能识别）。
