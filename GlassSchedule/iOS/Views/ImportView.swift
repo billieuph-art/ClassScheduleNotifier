@@ -295,7 +295,7 @@ struct ImportView: View {
                 let document = try await extract()
                 let result = await ScheduleImporter.parse(document)
                 if result.drafts.isEmpty {
-                    errorMessage = "没有识别出课程。可以尝试裁剪掉无关区域后重新截图，或手动添加。无 Apple 智能时也会用本地规则识别。"
+                    errorMessage = "没有识别出可定位的课程。请保留星期和节次或时间表头，换一张清晰、完整的截图，或手动添加。"
                 } else {
                     var prepared = result.drafts
                     for i in prepared.indices { prepared[i].applyImportSafety() }

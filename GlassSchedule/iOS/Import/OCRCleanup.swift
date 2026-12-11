@@ -161,6 +161,12 @@ enum OCRCleanup {
         if t.range(of: #"^第?\s*\d{1,2}\s*([-－—~～]\s*\d{1,2})?\s*节"#, options: .regularExpression) != nil {
             return true
         }
+        // Explicit field labels and strings made only of room codes are
+        // metadata, even if multiple OCR tokens were joined into one line.
+        if t.range(of: #"^(?:任课教师|任課教師|教师|教師|老师|老師|授课|授課|教室|地点|地點)\s*[:：]"#,
+                   options: .regularExpression) != nil { return true }
+        if t.range(of: #"^(?:[A-Za-z]-?\d{2,5}\s*)+$"#,
+                   options: .regularExpression) != nil { return true }
         if isWeekOnlyName(t) { return true }
         if isRoomOnlyName(t) { return true }
         if isTeacherStack(t) { return true }
@@ -233,12 +239,20 @@ enum OCRCleanup {
         while index < compact.endIndex {
             guard let next = compact.index(index, offsetBy: 2, limitedBy: compact.endIndex) else { return false }
             let token = String(compact[index..<next])
-            guard looksLikePersonNameOnly(token) else { return false }
+            // A two-character Han token alone is not evidence of a person.
+            // Require surname evidence in every putative name; otherwise
+            // six-character subjects and unfamiliar disciplines get rejected.
+            guard let surname = token.first, commonSurnames.contains(surname),
+                  looksLikePersonNameOnly(token) else { return false }
             people += 1
             index = next
         }
         return people >= 3
     }
+
+    private static let commonSurnames = Set(
+        "王李张張刘劉陈陳杨楊黄黃赵趙周吴吳徐孙孫马馬朱郑鄭胡郭何高林罗羅梁宋谢謝唐许許韩韓邓鄧曹彭曾萧蕭肖田董袁潘于蒋蔣蔡余杜叶葉程苏蘇魏吕呂丁任沈姚卢盧姜崔钟鍾谭譚陆陸汪范金石廖贾賈夏韦韋付方白邹鄒孟熊秦邱江尹薛闫閆段雷侯龙龍史陶黎贺賀顾顧毛郝龚龔邵万萬钱錢戴严嚴莫孔向汤湯"
+    )
 
     private static func isWeekOrRoomFragment(_ t: String) -> Bool {
         isWeekOnlyName(t) || isRoomOnlyName(t) || t.isEmpty

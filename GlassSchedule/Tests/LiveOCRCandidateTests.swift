@@ -114,12 +114,12 @@ enum LiveOCRCandidateTests {
         check(imported.contains { $0.name == "机械制造基础" && $0.weekday == 3 && $0.classroom == "教三楼501" },
               "production importer retains the third weekday's class")
 
-        // These positioned text tokens were captured from Vision on iOS
+        // These positioned text tokens were captured from Apple Vision
         // using generated schedules, not manually idealized bounding boxes.
         do {
             let url = URL(fileURLWithPath: "Tests/Fixtures/ocr-grid-matrix.json")
             let cases = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [[String: Any]] ?? []
-            check(cases.count == 7, "loads seven captured grid OCR layouts")
+            check(cases.count == 13, "loads thirteen captured OCR scenarios")
             for testCase in cases {
                 let layout = testCase["layout"] as? String ?? "unknown"
                 let raw = testCase["tokens"] as? [[Any]] ?? []
@@ -134,7 +134,8 @@ enum LiveOCRCandidateTests {
                     [name, teacher, room.replacingOccurrences(of: " ", with: ""), String(day), String(start), String(end)]
                         .joined(separator: "|")
                 }
-                let gold = (testCase["expected"] as? [[String: Any]] ?? []).compactMap { row -> String? in
+                let declared = testCase["expected"] as? [[String: Any]]
+                let gold = (declared ?? []).compactMap { row -> String? in
                     guard let name = row["name"] as? String, let teacher = row["teacher"] as? String,
                           let room = row["room"] as? String, let day = row["weekday"] as? Int,
                           let start = row["start"] as? Int, let end = row["end"] as? Int else { return nil }
@@ -142,7 +143,7 @@ enum LiveOCRCandidateTests {
                 }
                 let actual = await ScheduleImporter.parse(ExtractedDocument(items: items)).drafts
                 let keys = actual.map { key($0.name, $0.teacher, $0.classroom, $0.weekday, $0.startPeriod, $0.endPeriod) }
-                check(!gold.isEmpty && keys.sorted() == gold.sorted(),
+                check(!items.isEmpty && declared?.count == gold.count && keys.sorted() == gold.sorted(),
                       "captured \(layout): exact name, teacher, classroom and slot with no false courses")
             }
         } catch {

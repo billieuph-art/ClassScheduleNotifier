@@ -76,7 +76,7 @@ private enum Patterns {
         pattern: "^(?:星期?[一二三四五六日天]|周[一二三四五六日天]|今天|明天|第?\\d+(?:[-－—]\\d+)?节|上午|下午|晚上|备注|课程|教室|教师|时间|节次|地点|节数|时间段|课程名|周次|每周|(?:[\\(（]?每周[\\)）]?)+|课程名教师教室|时间段课程名教师教室周次|—|-|－|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)$",
         options: [.caseInsensitive]
     )
-    static let dateHeader = try! NSRegularExpression(pattern: "(\\d{1,2})[/.-](\\d{1,2})")
+    static let dateHeader = try! NSRegularExpression(pattern: "^(\\d{1,2})[/.-](\\d{1,2})$")
 
     static func firstMatch(_ regex: NSRegularExpression, in text: String) -> NSTextCheckingResult? {
         regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text))
@@ -418,9 +418,9 @@ enum GridHeuristicParser {
         if bandScore > 0, !bandDrafts.isEmpty { return bandDrafts }
         if !blockDrafts.isEmpty { return blockDrafts }
 
-        let guessed = guessedPeriodBands(from: items, leftBoundary: leftBoundary, headerBottom: headerBottom, slots: slots)
-        return parseByBands(items: items, colBounds: colBounds, bands: guessed,
-                            headerBottom: headerBottom, slots: slots)
+        // Without any labeled row or explicit times, don't turn image
+        // height into fictitious periods.
+        return []
     }
 
     /// 优先保留覆盖星期更多、课程更多且教室/节次信息完整的候选解析。
@@ -761,22 +761,6 @@ enum GridHeuristicParser {
         return bands
     }
 
-    private static func guessedPeriodBands(from items: [TextItem], leftBoundary: CGFloat,
-                                           headerBottom: CGFloat, slots: [PeriodSlot]) -> [PeriodBand] {
-        let body = items.filter { $0.rect.minY > headerBottom && $0.rect.midX >= leftBoundary }
-        guard let top = body.map(\.rect.minY).min(), let bottom = body.map(\.rect.maxY).max(), bottom > top else {
-            return []
-        }
-        // 常见大节：1-2, 3-4, 5-6, 7-8, 9-10, 11-12
-        let pairs = [(1, 2), (3, 4), (5, 6), (7, 8), (9, 10), (11, 12)]
-        let count = pairs.count
-        return pairs.enumerated().map { index, pair in
-            let a = top + (bottom - top) * CGFloat(index) / CGFloat(count)
-            let b = top + (bottom - top) * CGFloat(index + 1) / CGFloat(count)
-            return PeriodBand(startPeriod: pair.0, endPeriod: pair.1, yRange: a...b)
-        }
-    }
-
     private struct Column {
         var x: CGFloat
         var bottom: CGFloat
@@ -809,11 +793,9 @@ enum GridHeuristicParser {
                 if let pin = datePins.min(by: { abs($0.x - item.rect.midX) < abs($1.x - item.rect.midX) }),
                    abs(pin.x - item.rect.midX) < 0.1 {
                     weekday = pin.weekday
-                } else {
-                    weekday = SemesterCalendar.weekday(of: .now)
                 }
             }
-            if weekday == nil {
+            if weekday == nil, !text.contains("今天"), !text.contains("明天") {
                 weekday = WeekdayName.detect(in: text, allowBare: true)
             }
             guard let weekday else { continue }
@@ -828,21 +810,8 @@ enum GridHeuristicParser {
         for pin in datePins where columns[pin.weekday] == nil {
             columns[pin.weekday] = Column(x: pin.x, bottom: pin.maxY)
         }
-        if columns.count < 3 {
-            let top = items.filter { $0.rect.midY < 0.22 }
-            var xs: [CGFloat] = []
-            for x in top.map(\.rect.midX).sorted() {
-                if let last = xs.last, abs(last - x) < 0.045 { continue }
-                xs.append(x)
-            }
-            let today = SemesterCalendar.weekday(of: .now)
-            for (i, x) in xs.prefix(7).enumerated() {
-                let day = ((today - 1 + i) % 7) + 1
-                if columns[day] == nil {
-                    columns[day] = Column(x: x, bottom: 0.1)
-                }
-            }
-        }
+        // Never assign weekdays based on today's date or the positions
+        // of unrelated text if the screenshot has no visible day headers.
         return columns
     }
 

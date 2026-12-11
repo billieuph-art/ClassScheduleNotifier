@@ -36,6 +36,25 @@ enum ScheduleImporter {
             return ImportOutcome(drafts: document.icsCourses, engine: .calendar, detectedTeachingWeek: nil)
         }
 
+        if !document.items.isEmpty && document.plainText.isEmpty {
+            // A cropped image may show course cards but omit all weekday
+            // evidence. Neither the rules nor AI should silently pick a day.
+            let labels = document.items.map { $0.text.trimmingCharacters(in: .whitespacesAndNewlines) }
+            let visibleDays = labels.filter { label in
+                !label.contains("今天") && !label.contains("明天") &&
+                WeekdayName.detect(in: label.replacingOccurrences(of: "週", with: "周")
+                    .replacingOccurrences(of: "禮拜", with: "礼拜"), allowBare: false) != nil
+            }
+            let dateLabels = labels.filter {
+                $0.range(of: #"^(?:\d{1,2}[/.-]\d{1,2}|(?:今天|明天)\s*\d{1,2}[/.-]\d{1,2})$"#,
+                         options: .regularExpression) != nil
+            }
+            let bareDays = Set(labels.filter { $0.count == 1 && WeekdayName.detect(in: $0, allowBare: true) != nil })
+            guard !visibleDays.isEmpty || !dateLabels.isEmpty || bareDays.count >= 2 else {
+                return ImportOutcome(drafts: [], engine: .rules)
+            }
+        }
+
         let layout = TextExtractor.layoutDescription(document.items)
         let rowsText = Set(document.items.map(\.page)).sorted()
             .flatMap { page in LayoutRows.group(document.items.filter { $0.page == page }) }
@@ -126,6 +145,10 @@ enum ScheduleImporter {
             if clean.count >= 2, clean.count == explicit.count {
                 return standardizeIsolatedTeacherVariants(clean, items: items)
             }
+        }
+        if let cards = HorizontalGridParser.parseDayCards(items, slots: slots) {
+            let clean = dedupe(cards.filter(isAcceptableDraft))
+            if clean.count == cards.count { return clean }
         }
         // 四种版式并行：星期列网格、星期行网格、列表、时间轴；分别解析后按质量选优。
         let horizontal = HorizontalGridParser.parse(items, slots: slots)

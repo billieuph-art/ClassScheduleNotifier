@@ -50,24 +50,38 @@ enum TextExtractor {
     static func extract(image: UIImage) async throws -> ExtractedDocument {
         guard let cgImage = image.normalizedCGImage() else { throw ImportError.unreadable }
         var items = try await recognize(cgImage, page: 0)
-        // On tall, text-heavy screenshots Vision can drop small text near an
+        // On dense screenshots Vision can drop small text near an
         // edge. Retry overlapping strips and bring their positions back into
         // the original image coordinate system before building the grid.
-        if cgImage.height > cgImage.width, items.count >= 50 {
-            items = await recoverDensePortraitText(cgImage, initial: items)
+        let teacherLabels = items.filter { $0.text.contains("教师:") || $0.text.contains("教師:") }.count
+        let roomLabels = items.filter {
+            $0.text.range(of: #"(?:\b[A-Za-z]-?\d{2,5}\b|(?:楼|樓|馆|館|教室|实验室)\s*\d{2,5})"#,
+                         options: .regularExpression) != nil
+        }.count
+        if (cgImage.height > cgImage.width && items.count >= 30)
+            || (teacherLabels >= 8 && roomLabels < teacherLabels) {
+            items = await recoverDenseText(cgImage, initial: items)
         }
         guard !items.isEmpty else { throw ImportError.empty }
         return ExtractedDocument(items: items, plainText: "")
     }
 
-    private static func recoverDensePortraitText(_ image: CGImage, initial: [TextItem]) async -> [TextItem] {
+    private static func recoverDenseText(_ image: CGImage, initial: [TextItem]) async -> [TextItem] {
         let w = CGFloat(image.width), h = CGFloat(image.height)
         let full = CGRect(x: 0, y: 0, width: w, height: h)
-        let regions = [
+        var regions = [
             CGRect(x: 0, y: 0, width: w, height: h * 0.44),
             CGRect(x: 0, y: h * 0.28, width: w, height: h * 0.44),
             CGRect(x: 0, y: h * 0.56, width: w, height: h * 0.44),
         ]
+        if h > w * 1.35 {
+            // Weekday/time headings in a tall agenda often sit in a narrow
+            // gutter; read it separately from wider adjacent course cards.
+            regions += [
+                CGRect(x: 0, y: 0, width: w * 0.35, height: h * 0.57),
+                CGRect(x: 0, y: h * 0.43, width: w * 0.35, height: h * 0.57),
+            ]
+        }
         var output = initial
         for region in regions {
             if Task.isCancelled { break }
@@ -77,7 +91,8 @@ enum TextExtractor {
             for var item in found {
                 // Ignore partial lines touching an artificial crop edge.
                 guard (crop.minY == 0 || item.rect.minY > 0.025),
-                      (crop.maxY == h || item.rect.maxY < 0.975) else { continue }
+                      (crop.maxY == h || item.rect.maxY < 0.975),
+                      (crop.maxX == w || item.rect.maxX < 0.95) else { continue }
                 item.rect = CGRect(x: (crop.minX + item.rect.minX * crop.width) / w,
                                    y: (crop.minY + item.rect.minY * crop.height) / h,
                                    width: item.rect.width * crop.width / w,

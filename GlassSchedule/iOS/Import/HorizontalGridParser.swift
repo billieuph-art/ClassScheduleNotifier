@@ -43,16 +43,13 @@ enum HorizontalGridParser {
 
     private static func explicitPage(_ items: [TextItem], slots: [PeriodSlot]) -> [CourseDraft]? {
         func trim(_ item: TextItem) -> String { item.text.trimmingCharacters(in: .whitespacesAndNewlines) }
-        func day(_ item: TextItem) -> Int? {
-            let text = trim(item)
-            let pattern = #"^(?:周|星期|礼拜)\s*[一二三四五六日天](?:\s+\d{1,2}[/.-]\d{1,2})?$"#
-            guard text.range(of: pattern, options: .regularExpression) != nil else { return nil }
-            return WeekdayName.detect(in: text.replacingOccurrences(of: " ", with: ""))
-        }
+        func day(_ item: TextItem) -> Int? { explicitDayLabel(trim(item)) }
         func period(_ item: TextItem) -> (Int, Int)? {
             let text = trim(item)
-            guard text.hasPrefix("第") || text.hasSuffix("节") else { return nil }
-            return parsePeriodRange(text)
+            if text.hasPrefix("第") || text.hasSuffix("节") || text.hasSuffix("節") {
+                return parsePeriodRange(text.replacingOccurrences(of: "節", with: "节"))
+            }
+            return mappedClockHeader(text, slots: slots)?.periods
         }
         let days = items.compactMap { item in day(item).map { ($0, item) } }
         let periods = items.compactMap { item in period(item).map { ($0, item) } }
@@ -116,6 +113,78 @@ enum HorizontalGridParser {
         guard supported.count >= 2, supported.count * 3 >= result.count * 2,
               matchedRooms.count * 4 >= bodyRoomKeys.count * 3 else { return nil }
         return result
+    }
+
+    private static func explicitDayLabel(_ text: String) -> Int? {
+        let pattern = #"^(?:(?:周|週|星期|礼拜|禮拜)\s*[一二三四五六日天]|Mon(?:day)?|Tue(?:sday)?|Wed(?:nesday)?|Thu(?:rsday)?|Fri(?:day)?|Sat(?:urday)?|Sun(?:day)?)(?:\s+\d{1,2}[/.-]\d{1,2})?$"#
+        guard text.range(of: pattern, options: [.regularExpression, .caseInsensitive]) != nil else { return nil }
+        let normalized = text.replacingOccurrences(of: "週", with: "周")
+            .replacingOccurrences(of: "禮拜", with: "礼拜")
+        return WeekdayName.detect(in: normalized.replacingOccurrences(of: #"\s+(?=[一二三四五六日天])"#,
+            with: "", options: .regularExpression))
+    }
+
+    private static func mappedClockHeader(_ text: String, slots: [PeriodSlot]) -> (periods: (Int, Int), times: (Int, Int))? {
+        let standalone = #"^\d{1,2}[:：]\d{2}\s*[-－–—−~～至到]\s*\d{1,2}[:：]\d{2}$"#
+        guard text.range(of: standalone, options: .regularExpression) != nil,
+              let time = parseTimeRange(text),
+              let range = PeriodTable.periods(startMinutes: time.0, endMinutes: time.1, in: slots),
+              let start = PeriodTable.slot(range.0, in: slots),
+              let end = PeriodTable.slot(range.1, in: slots),
+              abs(time.0 - start.startMinutes) <= 12, abs(time.1 - end.endMinutes) <= 12
+        else { return nil }
+        return (range, time)
+    }
+
+    /// A phone-style agenda has a weekday heading followed by vertically
+    /// stacked cards. Each card starts with its own clock range, not a row in
+    /// a shared grid. Use the next time/day heading as a hard boundary.
+    static func parseDayCards(_ items: [TextItem], slots: [PeriodSlot]) -> [CourseDraft]? {
+        let pages = Set(items.map(\.page))
+        guard pages.count == 1 else { return nil }
+        let clean = OCRCleanup.dedupeItems(items)
+        func text(_ item: TextItem) -> String { item.text.trimmingCharacters(in: .whitespacesAndNewlines) }
+        let days = clean.compactMap { item in explicitDayLabel(text(item)).map { ($0, item) } }
+            .sorted { $0.1.rect.midY < $1.1.rect.midY }
+        let times = clean.compactMap { item in mappedClockHeader(text(item), slots: slots).map { ($0.periods, item) } }
+            .sorted { $0.1.rect.midY < $1.1.rect.midY }
+        guard days.count >= 2, Set(days.map(\.0)).count == days.count, times.count >= 3,
+              days.allSatisfy({ $0.1.rect.midX < 0.32 }),
+              times.allSatisfy({ $0.1.rect.midX < 0.40 }) else { return nil }
+        for i in 1..<days.count where days[i].0 <= days[i-1].0 { return nil }
+        var output: [CourseDraft] = []
+        var timedCards = 0
+        for (index, day) in days.enumerated() {
+            let start = day.1.rect.maxY
+            let stop = index + 1 < days.count ? days[index + 1].1.rect.minY : 1
+            let candidates = times.filter { $0.1.rect.midY > start && $0.1.rect.midY < stop }
+            var anchors = ArraySlice(candidates)
+            var safeStop = stop
+            if let reset = candidates.indices.dropFirst().first(where: { candidates[$0].0.0 <= candidates[$0 - 1].0.1 }) {
+                // A new day's heading may be missing. Stop at the clock
+                // reset rather than borrowing the previous day's weekday.
+                let next = candidates[reset].1.rect
+                safeStop = next.midY - max(0.006, next.height * 0.65)
+                anchors = candidates.prefix(reset)
+            }
+            for (i, anchor) in anchors.enumerated() {
+                let top = max(start, anchor.1.rect.midY - max(0.006, anchor.1.rect.height * 0.65))
+                let bottom = i + 1 < anchors.count
+                    ? anchors[i+1].1.rect.midY - max(0.006, anchors[i+1].1.rect.height * 0.65) : safeStop
+                let tokens = clean.filter {
+                    $0.rect.midY >= top && $0.rect.midY < bottom && $0 != anchor.1
+                }
+                timedCards += 1
+                let column = Column(x: 0.5, band: 0...1, periods: anchor.0, times: nil)
+                if let draft = parseCell(tokens, weekday: day.0, column: column, slots: slots),
+                   !draft.classroom.isEmpty || !draft.teacher.isEmpty {
+                    output.append(draft)
+                }
+            }
+        }
+        guard Set(output.map(\.weekday)).count >= 2, output.count >= 3,
+              output.count * 4 >= timedCards * 3 else { return nil }
+        return deduplicate(output)
     }
 
     private static func parsePage(_ items: [TextItem], slots: [PeriodSlot]) -> [CourseDraft] {
@@ -379,7 +448,7 @@ enum HorizontalGridParser {
     }
 
     private static func parsePeriodRange(_ text: String) -> (Int, Int)? {
-        let pattern = #"^(?:第\s*)?(\d{1,2})\s*(?:[-－—~～至到]\s*(\d{1,2}))?\s*节?$"#
+        let pattern = #"^(?:第\s*)?(\d{1,2})\s*(?:[-－–—−~～至到]\s*(\d{1,2}))?\s*节?$"#
         guard let regex = try? NSRegularExpression(pattern: pattern),
               let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
               let a = Range(match.range(at: 1), in: text),
@@ -395,7 +464,7 @@ enum HorizontalGridParser {
     }
 
     private static func parseTimeRange(_ text: String) -> (Int, Int)? {
-        let pattern = #"(\d{1,2})[:：](\d{2})\s*[-－—~～至到]\s*(\d{1,2})[:：](\d{2})"#
+        let pattern = #"(\d{1,2})[:：](\d{2})\s*[-－–—−~～至到]\s*(\d{1,2})[:：](\d{2})"#
         guard let regex = try? NSRegularExpression(pattern: pattern),
               let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
               match.numberOfRanges == 5 else { return nil }
