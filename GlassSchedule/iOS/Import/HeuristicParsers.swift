@@ -374,6 +374,89 @@ private struct CellFields {
 
 /// 适用于“表头是星期、左侧是节次”的网格课程表截图（含超星「今天/周二 + 课程@教室」）。
 enum GridHeuristicParser {
+    /// Color cards provide hard boundaries; text baselines alone cannot
+    /// tell whether two identical, adjacent cards are one booking.
+    static func parsePrintedCards(_ cards: [PrintedCourseCard], items: [TextItem], slots: [PeriodSlot])
+        -> HorizontalGridParser.ExplicitGridScan? {
+        guard (2...48).contains(cards.count) else { return nil }
+        let clean = OCRCleanup.dedupeItems(items)
+        let topItems = clean.filter { $0.rect.midY < 0.28 }
+        var columns: [Int: Column] = [:]
+        for item in topItems {
+            let label = item.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let day = HorizontalGridParser.explicitDayLabel(label) {
+                guard columns[day] == nil else { return nil }
+                columns[day] = Column(x: item.rect.midX, bottom: item.rect.maxY)
+            }
+        }
+        // In the school app "今天" replaces a weekday name. Its position
+        // in a coherent labeled week (not the current date) identifies it.
+        if columns.count >= 3,
+           let today = topItems.first(where: { $0.text == "今天" }) {
+            let known = columns.sorted { $0.key < $1.key }
+            let steps = zip(known, known.dropFirst()).map { ($1.value.x - $0.value.x) / CGFloat($1.key - $0.key) }.sorted()
+            let step = steps[steps.count / 2]
+            if step > 0.05, steps.allSatisfy({ abs($0 - step) < step * 0.16 }),
+               let nearest = known.min(by: { abs($0.value.x - today.rect.midX) < abs($1.value.x - today.rect.midX) }) {
+                let delta = (today.rect.midX - nearest.value.x) / step
+                let day = nearest.key + Int(delta.rounded())
+                if (1...7).contains(day), abs(delta - delta.rounded()) < 0.18, columns[day] == nil {
+                    columns[day] = Column(x: today.rect.midX, bottom: today.rect.maxY)
+                }
+            }
+        }
+        guard columns.count >= 3 else { return nil }
+        let ordered = columns.map { (day: $0.key, x: $0.value.x) }.sorted { $0.x < $1.x }
+        guard zip(ordered, ordered.dropFirst()).allSatisfy({ $0.day < $1.day }) else { return nil }
+        let bounds = columnBounds(ordered)
+        let left = bounds.values.map(\.lowerBound).min() ?? 0
+        let header = columns.values.map(\.bottom).max() ?? 0
+        let centers = detectPeriodRowCenters(in: clean, leftBoundary: left, headerBottom: header)
+        guard centers.count >= 3 else { return nil }
+        let rows = centers.sorted { $0.value < $1.value }
+        guard zip(rows, rows.dropFirst()).allSatisfy({ $0.key < $1.key }) else { return nil }
+        let pitches = zip(rows, rows.dropFirst()).map { ($1.value - $0.value) / CGFloat($1.key - $0.key) }.sorted()
+        let pitch = pitches[pitches.count / 2]
+        guard pitch > 0.018, pitches.allSatisfy({ abs($0 - pitch) < pitch * 0.20 }) else { return nil }
+        var drafts: [CourseDraft] = []
+        var skipped = false
+        for card in cards where card.rect.minY >= header - 0.01 {
+            let hasRoomMarker = card.lines.contains(where: { $0.contains("@") || $0.contains("＠") })
+            let owning = ordered.filter { pin in
+                guard let band = bounds[pin.day] else { return false }
+                return band.contains(card.rect.midX) && card.rect.insetBy(dx: -0.012, dy: 0).contains(CGPoint(x: pin.x, y: card.rect.midY))
+            }
+            let covered = rows.filter { card.rect.minY <= $0.value && $0.value <= card.rect.maxY }
+            guard owning.count == 1, let owner = owning.first,
+                  let start = covered.first?.key, let end = covered.last?.key, end - start + 1 == covered.count,
+                  abs(card.rect.height / pitch - CGFloat(covered.count)) < 0.30 else {
+                skipped = skipped || hasRoomMarker
+                continue
+            }
+            guard hasRoomMarker else { skipped = true; continue }
+            var teacher = ""
+            var weeks: [Int] = []
+            let titles = card.lines.compactMap { original -> String? in
+                let line = original.replacingOccurrences(of: "＠", with: "@")
+                let explicitWeeks = line.contains("周") ? WeeksParser.parse(line) : []
+                if !explicitWeeks.isEmpty { weeks = explicitWeeks; return nil }
+                if let split = HorizontalGridParser.splitInlineTeacher(line) {
+                    teacher = split.teacher
+                    return split.course.isEmpty ? nil : split.course
+                }
+                return line
+            }
+            guard var draft = draftFromChaoxingCell(titles, day: owner.day, periods: (start, end), slots: slots) else {
+                skipped = true; continue
+            }
+            draft.teacher = OCRCleanup.sanitizeTeacher(teacher)
+            draft.weeks = weeks
+            drafts.append(draft)
+        }
+        guard drafts.count >= 2, Set(drafts.map(\.weekday)).count >= 2 else { return nil }
+        return .init(drafts: drafts, hasUnlabeledCells: skipped)
+    }
+
     static func parse(_ allItems: [TextItem], slots: [PeriodSlot]) -> [CourseDraft] {
         var drafts: [CourseDraft] = []
         for page in Set(allItems.map(\.page)).sorted() {

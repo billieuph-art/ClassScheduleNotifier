@@ -518,8 +518,8 @@ enum HorizontalGridParser {
         return (String(text[range]), match.range)
     }
 
-    private static func splitInlineTeacher(_ text: String) -> (course: String, teacher: String)? {
-        let pattern = #"^(.*?)(?:任课教师|教师|授课)[:：]\s*(.+)$"#
+    static func splitInlineTeacher(_ text: String) -> (course: String, teacher: String)? {
+        let pattern = #"^(.*?)(?:任课教师|授课教师|教师|老師|老师|授课)[:：]\s*(.+)$"#
         guard let regex = try? NSRegularExpression(pattern: pattern),
               let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
               let courseRange = Range(match.range(at: 1), in: text),

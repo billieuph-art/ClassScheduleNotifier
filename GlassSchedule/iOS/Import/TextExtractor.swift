@@ -71,7 +71,148 @@ enum TextExtractor {
         }
         items = await recoverWeekdayGaps(cgImage, initial: items, page: 0)
         guard !items.isEmpty else { throw ImportError.empty }
-        return ExtractedDocument(items: items, plainText: "")
+        let cards: [PrintedCourseCard]
+        if TeachingWeekDetector.currentWeek(in: items.map(\.text).joined(separator: " ")) != nil,
+           items.filter({ HorizontalGridParser.explicitDayLabel($0.text) != nil }).count >= 3,
+           items.contains(where: { $0.text.contains("@") || $0.text.contains("＠") }) {
+            cards = await recognizePrintedCards(cgImage, items: items)
+        } else {
+            cards = []
+        }
+        return ExtractedDocument(items: items, plainText: "", printedCards: cards)
+    }
+
+    private static func recognizePrintedCards(_ image: CGImage, items: [TextItem]) async -> [PrintedCourseCard] {
+        let width = CGFloat(image.width), height = CGFloat(image.height)
+        func lines(_ tokens: [TextItem]) -> [String] {
+            LayoutRows.group(tokens).map { $0.map(\.text).joined() }
+        }
+        func score(_ lines: [String]) -> Int {
+            let joined = OCRTextJoiner.join(lines)
+            guard let at = joined.firstIndex(of: "@") else { return 0 }
+            let titleLength = joined[..<at].filter(\.isLetter).count
+            let numberLength = joined[joined.index(after: at)...].prefix { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }.count
+            guard titleLength >= 2, numberLength >= 3 else { return 0 }
+            return titleLength * 3 + min(numberLength, 5) + min(lines.count, 5)
+        }
+        var cards: [PrintedCourseCard] = []
+        for rect in saturatedCardRects(image) {
+            if Task.isCancelled { break }
+            let pixels = CGRect(x: rect.minX * width, y: rect.minY * height,
+                                width: rect.width * width, height: rect.height * height).integral
+                .intersection(CGRect(x: 0, y: 0, width: width, height: height))
+            guard let crop = image.cropping(to: pixels) else { continue }
+            var candidates = [lines(items.filter { rect.contains(CGPoint(x: $0.rect.midX, y: $0.rect.midY)) })]
+            // White text on pastel cards can disappear from Vision. Read it
+            // again as dark text on a padded white canvas, independent of color.
+            if let contrast = printedCardContrast(crop),
+               let recognized = try? await recognize(magnifyHeader(contrast) ?? contrast, page: 0) {
+                candidates.append(lines(recognized))
+            }
+            if candidates.map(score).max() ?? 0 < 23 ||
+                candidates.contains(where: { $0.contains(where: { $0.hasPrefix("@") }) }),
+               let recognized = try? await recognize(magnifyHeader(crop) ?? crop, page: 0) {
+                candidates.append(lines(recognized))
+            }
+            var selected = candidates.max { score($0) < score($1) } ?? []
+            // Vision may read a wrapped line as "@220" in one pass and
+            // "二@220" in another. Recover the actual missing glyph only
+            // from this same card and the exact same printed room fragment.
+            if let marker = selected.firstIndex(where: { $0.hasPrefix("@") && $0.count >= 2 }), marker > 0 {
+                let suffix = selected[marker]
+                let evidence = Set(candidates.flatMap { $0 }.compactMap { line -> String? in
+                    guard line.hasSuffix(suffix), line.count == suffix.count + 1,
+                          let char = line.first, char.unicodeScalars.allSatisfy({ (0x3400...0x9FFF).contains($0.value) })
+                    else { return nil }
+                    return line
+                })
+                if evidence.count == 1, let complete = evidence.first { selected[marker] = complete }
+            }
+            cards.append(PrintedCourseCard(rect: rect, lines: selected))
+        }
+        return cards
+    }
+
+    private static func printedCardContrast(_ image: CGImage) -> CGImage? {
+        let w = image.width, h = image.height
+        guard w > 8, h > 8, w * h <= 1_500_000,
+              let source = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8,
+                                     bytesPerRow: w * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                     bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+              let rgb = source.data?.assumingMemoryBound(to: UInt8.self) else { return nil }
+        source.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+        let border = max(12, w / 8), ow = w + 2 * border, oh = h + 2 * border
+        var gray = Data(repeating: 255, count: ow * oh)
+        var brightness = [Int](repeating: 0, count: 32)
+        func light(_ i: Int) -> Int {
+            (Int(rgb[i*4]) + Int(rgb[i*4+1]) * 2 + Int(rgb[i*4+2])) / 4
+        }
+        for y in (h/8)..<(h-h/8) {
+            for x in (w/16)..<(w-w/16) { brightness[light(y*w+x)/8] += 1 }
+        }
+        let bg = (brightness.indices.max(by: { brightness[$0] < brightness[$1] }) ?? 23) * 8 + 4
+        // Decide polarity from the visible ink, not a particular theme.
+        let dark = brightness.prefix(max(0, (bg-50)/8)).reduce(0,+)
+        let bright = brightness.suffix(max(0, 31 - (bg+24)/8)).reduce(0,+)
+        let whiteInk = bright >= dark
+        gray.withUnsafeMutableBytes { buffer in
+            guard let out = buffer.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return }
+            for y in 2..<(h-2) {
+                for x in 2..<(w-2) {
+                    let sample = light(y*w+x)
+                    let delta = whiteInk ? sample - bg : bg - sample
+                    let adjusted = max(0, min(255, (delta - 10) * 8))
+                    out[(y+border)*ow+x+border] = UInt8(255-adjusted)
+                }
+            }
+        }
+        guard let provider = CGDataProvider(data: gray as CFData) else { return nil }
+        return CGImage(width: ow, height: oh, bitsPerComponent: 8, bitsPerPixel: 8,
+                       bytesPerRow: ow, space: CGColorSpaceCreateDeviceGray(),
+                       bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.none.rawValue),
+                       provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
+    }
+
+    /// Detect filled cards without depending on a particular school palette.
+    /// Geometry is only used later if labeled weekday/period axes independently
+    /// validate the bounds, and the crop contains actual course-room text.
+    private static func saturatedCardRects(_ image: CGImage) -> [CGRect] {
+        let w = min(360, image.width), h = Int(Double(image.height) * Double(w) / Double(image.width))
+        guard h > 0, h <= 1080,
+              let context = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8,
+                                      bytesPerRow: w * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+              let bytes = context.data?.assumingMemoryBound(to: UInt8.self) else { return [] }
+        context.interpolationQuality = .medium
+        context.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+        var mask = Array(repeating: false, count: w * h)
+        for i in mask.indices {
+            let r = bytes[4*i], g = bytes[4*i+1], b = bytes[4*i+2]
+            mask[i] = max(r, max(g,b)) >= 115 && Int(max(r,max(g,b))) - Int(min(r,min(g,b))) >= 47
+        }
+        var result: [CGRect] = []
+        for index in mask.indices where mask[index] {
+            var todo = [index], cursor = 0
+            mask[index] = false
+            var x0 = index % w, x1 = x0, y0 = index / w, y1 = y0
+            while cursor < todo.count {
+                let n = todo[cursor]; cursor += 1
+                let x = n % w, y = n / w
+                x0 = min(x0,x); x1 = max(x1,x); y0 = min(y0,y); y1 = max(y1,y)
+                func offer(_ next: Int) {
+                    if mask[next] { mask[next] = false; todo.append(next) }
+                }
+                if x > 0 { offer(n-1) }; if x+1 < w { offer(n+1) }
+                if y > 0 { offer(n-w) }; if y+1 < h { offer(n+w) }
+            }
+            let dx = x1 - x0 + 1, dy = y1 - y0 + 1
+            let rw = CGFloat(dx) / CGFloat(w), rh = CGFloat(dy) / CGFloat(h)
+            guard (0.065...0.23).contains(rw), (0.022...0.45).contains(rh),
+                  todo.count * 100 >= dx * dy * 70 else { continue }
+            result.append(CGRect(x: CGFloat(x0)/CGFloat(w), y: CGFloat(y0)/CGFloat(h), width: rw, height: rh))
+            if result.count > 48 { return [] }
+        }
+        return result
     }
 
     /// Retry a cropped region between visible weekday labels. The geometry

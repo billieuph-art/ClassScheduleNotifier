@@ -10,10 +10,16 @@ struct TextItem: Hashable {
     var confidence: Float = 1
 }
 
+struct PrintedCourseCard {
+    var rect: CGRect
+    var lines: [String]
+}
+
 struct ExtractedDocument {
     var items: [TextItem] = []
     var plainText: String = ""
     var icsCourses: [CourseDraft] = []
+    var printedCards: [PrintedCourseCard] = []
 }
 
 enum LayoutRows {

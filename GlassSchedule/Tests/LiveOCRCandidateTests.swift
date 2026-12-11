@@ -90,6 +90,48 @@ enum LiveOCRCandidateTests {
         let otherTime = draft("工程造价", start: 0, end: 0, from: 600, to: 695)
         check(timed.dedupeKey != otherTime.dedupeKey, "separate clock-only occurrences are not deduplicated")
 
+        // Printed snapshot: real layout geometry is transcribed into a
+        // synthetic fixture; no screenshots or personal metadata are stored.
+        let printedDays = ["今天", "周二", "周三", "周四", "周五", "周六", "周日"]
+        func printedToken(_ text: String, _ x: CGFloat, _ y: CGFloat) -> TextItem {
+            TextItem(text: text, rect: CGRect(x: x - 0.02, y: y - 0.006, width: 0.04, height: 0.012), page: 0)
+        }
+        var printedTokens = [printedToken("第13周 (本周)", 0.12, 0.14)]
+        for (i,label) in printedDays.enumerated() {
+            let x = 0.145 + Double(i) * 0.128
+            printedTokens.append(printedToken(label, x, 0.19))
+            printedTokens.append(printedToken("11/\(23+i)", x, 0.21))
+        }
+        for i in 1...14 { printedTokens.append(printedToken(String(i), 0.052, 0.253 + Double(i-1)*0.0555)) }
+        func printCard(_ day: Int, _ period: Int, _ lines: [String]) -> PrintedCourseCard {
+            PrintedCourseCard(rect: CGRect(x: 0.083 + Double(day-1)*0.128,
+                                           y: 0.229 + Double(period-1)*0.0555,
+                                           width: 0.12, height: 0.103), lines: lines)
+        }
+        var printedCards: [PrintedCourseCard] = []
+        for (day,room) in [(1,"2313"),(2,"1216"),(3,"2209")] {
+            for start in [1,3] {
+                printedCards.append(printCard(day,start,["水利工","程造价","二@" + room.prefix(3),String(room.suffix(1))]))
+            }
+        }
+        printedCards.append(printCard(5,3,["水利造","价软件","应用@2","212"]))
+        let beforeImport = SharedSettings.semesterStart
+        let printed = await ScheduleImporter.parse(ExtractedDocument(items: printedTokens, printedCards: printedCards))
+        check(printed.drafts.count == 7 && printed.drafts.allSatisfy({ $0.weeks == [13] && $0.teacher.isEmpty }),
+              "seven printed cards preserve week 13 without guessing teachers")
+        let tuesday = printed.drafts.filter { $0.weekday == 2 }
+        let correctTuesday = tuesday.map(\.startPeriod).sorted() == [1,3] &&
+            tuesday.allSatisfy { $0.classroom == "1216" && $0.endPeriod == $0.startPeriod + 1 }
+        check(correctTuesday,
+              "two adjacent identical Tuesday cards retain both exact time spans and wrapped room 1216")
+        check(SharedSettings.semesterStart == beforeImport && printed.detectedTeachingWeek == 13,
+              "importing a historical snapshot does not shift the existing semester")
+        var withTeacher = printedCards
+        withTeacher[6].lines.append("任课教师：陈晓明")
+        let named = await ScheduleImporter.parse(ExtractedDocument(items: printedTokens, printedCards: withTeacher))
+        check(named.drafts.first { $0.weekday == 5 }?.teacher == "陈晓明",
+              "a printed teacher label on a colored card is preserved")
+
         let adjacentOdd = draft("工程造价", room: "231", weeks: [1, 3, 5])
         let adjacentEven = draft("工程造价", start: 3, end: 4, room: "2313", weeks: [2, 4, 6])
         let adjacentEvenUnknown = draft("工程造价", start: 3, end: 4, room: "2313")

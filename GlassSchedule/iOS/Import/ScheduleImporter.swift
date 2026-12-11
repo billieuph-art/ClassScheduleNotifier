@@ -68,10 +68,14 @@ enum ScheduleImporter {
         let aiInput = [layout, document.items.isEmpty ? document.plainText : ""].filter { !$0.isEmpty }.joined(separator: "\n")
 
         let detectedWeek = TeachingWeekDetector.currentWeek(in: plain)
-        if let week = detectedWeek,
-           let start = SemesterCalendar.semesterStart(forTeachingWeek: week) {
-            let shown = SemesterCalendar.weekNumber(of: .now, semesterStart: SharedSettings.semesterStart)
-            if shown != week { SharedSettings.semesterStart = start }
+        // A stored screenshot may be from another teaching week. Reading it
+        // must not move the user's semester, even before they tap Save.
+        if let cards = GridHeuristicParser.parsePrintedCards(document.printedCards, items: document.items, slots: slots) {
+            var checked = dedupe(cards.drafts.filter(isAcceptableDraft))
+            let scope = ImportWeekScope.defaultScope(detectedWeek: detectedWeek, hasPerCourseWeeks: checked.contains { !$0.weeks.isEmpty })
+            applyWeekScope(scope, detectedWeek: detectedWeek, to: &checked)
+            return ImportOutcome(drafts: checked, engine: .rules, detectedTeachingWeek: detectedWeek,
+                                 hasUnlabeledGridCells: cards.hasUnlabeledCells)
         }
 
         if let grid = HorizontalGridParser.parseExplicitGrid(document.items, slots: slots) {

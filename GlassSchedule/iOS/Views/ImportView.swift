@@ -244,7 +244,7 @@ struct ImportView: View {
         var hints: [String] = []
         let included = drafts.filter(\.isIncluded)
         if outcome?.hasUnlabeledGridCells == true {
-            hints.append("部分格子没有可核对的星期或节次表头，已跳过。可补一张包含完整表头的截图。")
+            hints.append("部分格子的内容或节次无法核对，未自动导入。请检查原图，必要时补一张更清晰的截图。")
         }
         let suspicious = included.filter {
             OCRCleanup.looksLikeMergedCourses($0.name) || OCRCleanup.isBogusCourseName($0.name)
@@ -252,10 +252,10 @@ struct ImportView: View {
         if !suspicious.isEmpty {
             hints.append("有 \(suspicious.count) 门课名疑似识别拼接错误，请点「修改」检查或取消勾选。")
         }
-        let missing = included.filter { $0.classroom.isEmpty || $0.teacher.isEmpty }.count
-        if missing > 0 {
-            hints.append("有 \(missing) 门课教室或教师为空，保存前建议补全。")
-        }
+        let missingRooms = included.filter { $0.classroom.isEmpty }.count
+        let missingTeachers = included.filter { $0.teacher.isEmpty }.count
+        if missingRooms > 0 { hints.append("有 \(missingRooms) 条课程未读到教室。") }
+        if missingTeachers > 0 { hints.append("有 \(missingTeachers) 条课程未读到教师姓名。原图未显示时请留空，或从课程详情手动补充。") }
         // 同学期同学段冲突仅提示，不自动删除（可能是单双周两套课）
         var seen: [String: Int] = [:]
         for d in included where d.hasClockTime {
