@@ -33,6 +33,14 @@ enum PeriodTable {
         return (start.index, max(start.index, end.index))
     }
 
+    /// Import must not invent a period label for a different clock time.
+    static func exactPeriods(startMinutes: Int, endMinutes: Int, in slots: [PeriodSlot]) -> (Int, Int)? {
+        guard let start = slots.first(where: { $0.startMinutes == startMinutes }),
+              let end = slots.first(where: { $0.endMinutes == endMinutes && $0.index >= start.index })
+        else { return nil }
+        return (start.index, end.index)
+    }
+
     /// 按「每节课时长 + 课间休息」从第一节上课时间起连续排完所有节次。
     /// 例：首节 08:50、时长 40、课间 10 → 08:50–09:30、09:40–10:20、10:30–11:10…
     static func cascade(count: Int, firstStartMinutes: Int, durationMinutes: Int, breakMinutes: Int) -> [PeriodSlot] {
@@ -148,7 +156,8 @@ struct CourseSnapshot: Codable, Hashable, Identifiable {
     var colorHex: String
 
     var periodText: String {
-        startPeriod == endPeriod ? "第\(startPeriod)节" : "第\(startPeriod)-\(endPeriod)节"
+        guard startPeriod > 0 else { return "自定义时间" }
+        return startPeriod == endPeriod ? "第\(startPeriod)节" : "第\(startPeriod)-\(endPeriod)节"
     }
 
     var timeText: String {

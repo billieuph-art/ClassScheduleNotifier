@@ -10,6 +10,22 @@ enum HorizontalGridParser {
         var band: ClosedRange<CGFloat>
     }
 
+    struct ExplicitGridScan {
+        var drafts: [CourseDraft]
+        var hasUnlabeledCells: Bool
+    }
+
+    private struct TimeHeader {
+        var periods: (Int, Int)?
+        var times: (Int, Int)?
+
+        func follows(_ previous: Self) -> Bool {
+            if let times, let before = previous.times { return times.0 >= before.1 }
+            if let periods, let before = previous.periods { return periods.0 > before.1 }
+            return true
+        }
+    }
+
     private struct Column {
         var x: CGFloat
         var band: ClosedRange<CGFloat>
@@ -29,27 +45,30 @@ enum HorizontalGridParser {
     /// With both axes explicitly labeled, assign tokens to a weekday/period
     /// intersection before reading text. The same cell parser handles either orientation.
     /// Return nil for ambiguous axes so the existing sparse/list fallbacks can run.
-    static func parseExplicitGrid(_ items: [TextItem], slots: [PeriodSlot]) -> [CourseDraft]? {
+    static func parseExplicitGrid(_ items: [TextItem], slots: [PeriodSlot]) -> ExplicitGridScan? {
         let pages = Set(items.map(\.page)).sorted()
         guard !pages.isEmpty else { return nil }
         var drafts: [CourseDraft] = []
+        var hasUnlabeledCells = false
         for page in pages {
             guard let result = explicitPage(OCRCleanup.dedupeItems(items.filter { $0.page == page }), slots: slots)
             else { return nil }
-            drafts += result
+            drafts += result.drafts
+            hasUnlabeledCells = hasUnlabeledCells || result.hasUnlabeledCells
         }
-        return deduplicate(drafts)
+        return ExplicitGridScan(drafts: deduplicate(drafts), hasUnlabeledCells: hasUnlabeledCells)
     }
 
-    private static func explicitPage(_ items: [TextItem], slots: [PeriodSlot]) -> [CourseDraft]? {
+    private static func explicitPage(_ items: [TextItem], slots: [PeriodSlot]) -> ExplicitGridScan? {
         func trim(_ item: TextItem) -> String { item.text.trimmingCharacters(in: .whitespacesAndNewlines) }
         func day(_ item: TextItem) -> Int? { explicitDayLabel(trim(item)) }
-        func period(_ item: TextItem) -> (Int, Int)? {
+        func period(_ item: TextItem) -> TimeHeader? {
             let text = trim(item)
             if text.hasPrefix("第") || text.hasSuffix("节") || text.hasSuffix("節") {
                 return parsePeriodRange(text.replacingOccurrences(of: "節", with: "节"))
+                    .map { TimeHeader(periods: $0) }
             }
-            return mappedClockHeader(text, slots: slots)?.periods
+            return mappedClockHeader(text, slots: slots)
         }
         let days = items.compactMap { item in day(item).map { ($0, item) } }
         let periods = items.compactMap { item in period(item).map { ($0, item) } }
@@ -74,26 +93,42 @@ enum HorizontalGridParser {
         let byDay = days.sorted { (daysDown ? y($0.1) : x($0.1)) < (daysDown ? y($1.1) : x($1.1)) }
         let byPeriod = periods.sorted { (daysDown ? x($0.1) : y($0.1)) < (daysDown ? x($1.1) : y($1.1)) }
         for i in 1..<byDay.count where byDay[i].0 <= byDay[i-1].0 { return nil }
-        for i in 1..<byPeriod.count where byPeriod[i].0.0 <= byPeriod[i-1].0.1 { return nil }
+        for i in 1..<byPeriod.count where !byPeriod[i].0.follows(byPeriod[i-1].0) { return nil }
 
         // Separate headers from the body; bounds are centered on neighboring
         // anchors, so a wrapped title remains in the original course cell.
         let xCenters = topLabels.map(x).sorted()
         let yCenters = leftLabels.map(y).sorted()
-        func index(for value: CGFloat, in centers: [CGFloat]) -> Int? {
-            guard let first = centers.first, let last = centers.last,
-                  value >= first - (centers[1] - first) * 0.52,
-                  value <= last + (last - centers[centers.count - 2]) * 0.52
+        let dayGaps = zip(byDay, byDay.dropFirst()).map { max(1, $1.0 - $0.0) }
+        let periodGaps = zip(byPeriod, byPeriod.dropFirst()).map { a, b -> Int in
+            guard let p = a.0.periods, let q = b.0.periods else { return 1 }
+            let typicalWidth = max(1, min(p.1 - p.0 + 1, q.1 - q.0 + 1))
+            return 1 + max(0, q.0 - p.1 - 1) / typicalWidth
+        }
+        let xGaps = daysDown ? periodGaps : dayGaps
+        let yGaps = daysDown ? dayGaps : periodGaps
+        func index(for value: CGFloat, in centers: [CGFloat], gaps: [Int]) -> Int? {
+            let last = centers.count - 1
+            func spacing(_ i: Int) -> CGFloat { (centers[i + 1] - centers[i]) / CGFloat(gaps[i]) }
+            guard let best = centers.indices.min(by: { abs(centers[$0] - value) < abs(centers[$1] - value) }),
+                  value >= centers[best] - spacing(max(0, best - 1)) * 0.52,
+                  value <= centers[best] + spacing(min(best, last - 1)) * 0.52
             else { return nil }
-            return centers.indices.min { abs(centers[$0] - value) < abs(centers[$1] - value) }
+            return best
         }
         var cells: [Int: [TextItem]] = [:]
         var bodyRoomKeys = Set<String>()
+        var hasUnlabeledCells = false
         for item in items where x(item) > left && y(item) > top {
             if day(item) != nil || period(item) != nil { continue }
-            if let room = extractClassroomFragment(from: trim(item)) { bodyRoomKeys.insert(OCRCleanup.sanitizeClassroom(room.value)) }
-            guard let col = index(for: x(item), in: xCenters), let row = index(for: y(item), in: yCenters)
-            else { continue }
+            let room = extractClassroomFragment(from: trim(item))
+            if let room { bodyRoomKeys.insert(OCRCleanup.sanitizeClassroom(room.value)) }
+            guard let col = index(for: x(item), in: xCenters, gaps: xGaps),
+                  let row = index(for: y(item), in: yCenters, gaps: yGaps)
+            else {
+                if room != nil || splitInlineTeacher(trim(item)) != nil { hasUnlabeledCells = true }
+                continue
+            }
             cells[row * xCenters.count + col, default: []].append(item)
         }
         var result: [CourseDraft] = []
@@ -101,7 +136,7 @@ enum HorizontalGridParser {
             let col = key % xCenters.count, row = key / xCenters.count
             let day = byDay[daysDown ? row : col].0
             let period = byPeriod[daysDown ? col : row].0
-            let column = Column(x: xCenters[col], band: 0...1, periods: period, times: nil)
+            let column = Column(x: xCenters[col], band: 0...1, periods: period.periods, times: period.times)
             if let draft = parseCell(cell, weekday: day, column: column, slots: slots) {
                 result.append(draft)
             }
@@ -111,8 +146,8 @@ enum HorizontalGridParser {
         let supported = result.filter { !$0.classroom.isEmpty || !$0.teacher.isEmpty }
         let matchedRooms = Set(result.map(\.classroom)).intersection(bodyRoomKeys)
         guard supported.count >= 2, supported.count * 3 >= result.count * 2,
-              matchedRooms.count * 4 >= bodyRoomKeys.count * 3 else { return nil }
-        return result
+              hasUnlabeledCells || matchedRooms.count * 4 >= bodyRoomKeys.count * 3 else { return nil }
+        return ExplicitGridScan(drafts: result, hasUnlabeledCells: hasUnlabeledCells)
     }
 
     private static func explicitDayLabel(_ text: String) -> Int? {
@@ -124,16 +159,12 @@ enum HorizontalGridParser {
             with: "", options: .regularExpression))
     }
 
-    private static func mappedClockHeader(_ text: String, slots: [PeriodSlot]) -> (periods: (Int, Int), times: (Int, Int))? {
+    private static func mappedClockHeader(_ text: String, slots: [PeriodSlot]) -> TimeHeader? {
         let standalone = #"^\d{1,2}[:：]\d{2}\s*[-－–—−~～至到]\s*\d{1,2}[:：]\d{2}$"#
         guard text.range(of: standalone, options: .regularExpression) != nil,
-              let time = parseTimeRange(text),
-              let range = PeriodTable.periods(startMinutes: time.0, endMinutes: time.1, in: slots),
-              let start = PeriodTable.slot(range.0, in: slots),
-              let end = PeriodTable.slot(range.1, in: slots),
-              abs(time.0 - start.startMinutes) <= 12, abs(time.1 - end.endMinutes) <= 12
-        else { return nil }
-        return (range, time)
+              let time = parseTimeRange(text) else { return nil }
+        let periods = PeriodTable.exactPeriods(startMinutes: time.0, endMinutes: time.1, in: slots)
+        return TimeHeader(periods: periods, times: time)
     }
 
     /// A phone-style agenda has a weekday heading followed by vertically
@@ -146,7 +177,7 @@ enum HorizontalGridParser {
         func text(_ item: TextItem) -> String { item.text.trimmingCharacters(in: .whitespacesAndNewlines) }
         let days = clean.compactMap { item in explicitDayLabel(text(item)).map { ($0, item) } }
             .sorted { $0.1.rect.midY < $1.1.rect.midY }
-        let times = clean.compactMap { item in mappedClockHeader(text(item), slots: slots).map { ($0.periods, item) } }
+        let times = clean.compactMap { item in mappedClockHeader(text(item), slots: slots).map { ($0, item) } }
             .sorted { $0.1.rect.midY < $1.1.rect.midY }
         guard days.count >= 2, Set(days.map(\.0)).count == days.count, times.count >= 3,
               days.allSatisfy({ $0.1.rect.midX < 0.32 }),
@@ -160,7 +191,7 @@ enum HorizontalGridParser {
             let candidates = times.filter { $0.1.rect.midY > start && $0.1.rect.midY < stop }
             var anchors = ArraySlice(candidates)
             var safeStop = stop
-            if let reset = candidates.indices.dropFirst().first(where: { candidates[$0].0.0 <= candidates[$0 - 1].0.1 }) {
+            if let reset = candidates.indices.dropFirst().first(where: { !candidates[$0].0.follows(candidates[$0 - 1].0) }) {
                 // A new day's heading may be missing. Stop at the clock
                 // reset rather than borrowing the previous day's weekday.
                 let next = candidates[reset].1.rect
@@ -175,7 +206,7 @@ enum HorizontalGridParser {
                     $0.rect.midY >= top && $0.rect.midY < bottom && $0 != anchor.1
                 }
                 timedCards += 1
-                let column = Column(x: 0.5, band: 0...1, periods: anchor.0, times: nil)
+                let column = Column(x: 0.5, band: 0...1, periods: anchor.0.periods, times: anchor.0.times)
                 if let draft = parseCell(tokens, weekday: day.0, column: column, slots: slots),
                    !draft.classroom.isEmpty || !draft.teacher.isEmpty {
                     output.append(draft)
@@ -283,7 +314,7 @@ enum HorizontalGridParser {
             if let period = parsePeriodRange(text) {
                 anchors.append((item.rect.midX, period, nil))
             } else if let time = parseTimeRange(text) {
-                let mapped = PeriodTable.periods(startMinutes: time.0, endMinutes: time.1, in: slots)
+                let mapped = PeriodTable.exactPeriods(startMinutes: time.0, endMinutes: time.1, in: slots)
                 anchors.append((item.rect.midX, mapped, time))
             }
         }

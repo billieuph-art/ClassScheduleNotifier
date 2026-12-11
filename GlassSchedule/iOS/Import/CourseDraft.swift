@@ -15,7 +15,7 @@ struct CourseDraft: Identifiable, Hashable {
     var isIncluded = true
 
     var periodText: String {
-        guard startPeriod > 0 else { return "节次未知" }
+        guard startPeriod > 0 else { return hasClockTime ? "按截图时间" : "节次未知" }
         return startPeriod == endPeriod ? "第\(startPeriod)节" : "第\(startPeriod)-\(endPeriod)节"
     }
 
@@ -52,21 +52,16 @@ struct CourseDraft: Identifiable, Hashable {
             }
         }
         weekday = min(max(weekday, 1), 7)
-        let hasTime = endMinutes > startMinutes
         let hasPeriods = startPeriod > 0
         if hasPeriods && endPeriod < startPeriod { endPeriod = startPeriod }
 
-        if preferPeriods, hasPeriods,
-           let s = PeriodTable.slot(startPeriod, in: slots), let e = PeriodTable.slot(endPeriod, in: slots) {
-            startMinutes = s.startMinutes
-            endMinutes = e.endMinutes
-        } else if hasTime,
-                  let periods = PeriodTable.periods(startMinutes: startMinutes, endMinutes: endMinutes, in: slots) {
-            startPeriod = periods.0
-            endPeriod = periods.1
-            if let s = PeriodTable.slot(periods.0, in: slots), let e = PeriodTable.slot(periods.1, in: slots) {
-                startMinutes = s.startMinutes
-                endMinutes = e.endMinutes
+        if hasClockTime {
+            // A printed clock range has priority over the app's default
+            // bell schedule. Infer a label only for an exact match.
+            if !preferPeriods || !hasPeriods {
+                let matching = PeriodTable.exactPeriods(startMinutes: startMinutes, endMinutes: endMinutes, in: slots)
+                startPeriod = matching?.0 ?? 0
+                endPeriod = matching?.1 ?? 0
             }
         } else if hasPeriods,
                   let s = PeriodTable.slot(startPeriod, in: slots), let e = PeriodTable.slot(endPeriod, in: slots) {
@@ -93,22 +88,24 @@ struct CourseDraft: Identifiable, Hashable {
         return true
     }
 
-    /// 写入正式课表所需的最小时间信息。
-    var canCommit: Bool {
-        isValid && startPeriod > 0 && endPeriod >= startPeriod && endMinutes > startMinutes
+    var hasClockTime: Bool {
+        startMinutes >= 0 && endMinutes < 24 * 60 && endMinutes > startMinutes
     }
+
+    /// A valid clock range can be saved without invented period numbers.
+    var canCommit: Bool { isValid && hasClockTime }
 
     /// 确认页提示：课名可疑、缺教室/教师、或缺节次时间。
     var needsReview: Bool {
         if OCRCleanup.looksLikeMergedCourses(name) || OCRCleanup.isBogusCourseName(name) { return true }
         if classroom.isEmpty && teacher.isEmpty { return true }
-        if startPeriod <= 0 || endMinutes <= startMinutes { return true }
+        if !hasClockTime { return true }
         return false
     }
 
     var reviewBadge: String {
         if OCRCleanup.looksLikeMergedCourses(name) || OCRCleanup.isBogusCourseName(name) { return "课名可疑" }
-        if startPeriod <= 0 || endMinutes <= startMinutes { return "缺节次" }
+        if !hasClockTime { return "缺节次或时间" }
         if classroom.isEmpty && teacher.isEmpty { return "缺教室/教师" }
         return "待确认"
     }
@@ -137,7 +134,7 @@ struct CourseDraft: Identifiable, Hashable {
 
     var dedupeKey: String {
         let slot = startPeriod > 0 && endPeriod >= startPeriod
-            ? "period:\(startPeriod)-\(endPeriod)"
+            ? "period:\(startPeriod)-\(endPeriod):\(startMinutes)-\(endMinutes)"
             : "time:\(startMinutes)-\(endMinutes)"
         let weekKey = Set(weeks).sorted().map(String.init).joined(separator: ",")
         return "\(ocrNameKey)|\(weekday)|\(slot)|\(ocrRoomKey)|\(weekKey)"

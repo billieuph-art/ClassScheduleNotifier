@@ -243,6 +243,9 @@ struct ImportView: View {
     private var reviewHints: [String] {
         var hints: [String] = []
         let included = drafts.filter(\.isIncluded)
+        if outcome?.hasUnlabeledGridCells == true {
+            hints.append("部分格子没有可核对的星期或节次表头，已跳过。可补一张包含完整表头的截图。")
+        }
         let suspicious = included.filter {
             OCRCleanup.looksLikeMergedCourses($0.name) || OCRCleanup.isBogusCourseName($0.name)
         }
@@ -255,8 +258,8 @@ struct ImportView: View {
         }
         // 同学期同学段冲突仅提示，不自动删除（可能是单双周两套课）
         var seen: [String: Int] = [:]
-        for d in included where d.startPeriod > 0 {
-            let key = "\(d.weekday)-\(d.startPeriod)-\(d.endPeriod)"
+        for d in included where d.hasClockTime {
+            let key = "\(d.weekday)-\(d.startMinutes)-\(d.endMinutes)"
             seen[key, default: 0] += 1
         }
         let conflicts = seen.values.filter { $0 > 1 }.count

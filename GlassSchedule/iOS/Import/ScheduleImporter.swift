@@ -27,6 +27,7 @@ struct ImportOutcome {
     var engine: ParseEngine
     /// 截图顶栏识别到的教学周，如「第13周」→ 13；没有则为 nil。
     var detectedTeachingWeek: Int? = nil
+    var hasUnlabeledGridCells: Bool = false
 }
 
 enum ScheduleImporter {
@@ -73,6 +74,16 @@ enum ScheduleImporter {
             if shown != week { SharedSettings.semesterStart = start }
         }
 
+        if let grid = HorizontalGridParser.parseExplicitGrid(document.items, slots: slots) {
+            var checked = dedupe(grid.drafts.filter(isAcceptableDraft))
+            if checked.count >= 2, checked.count == grid.drafts.count {
+                checked = standardizeIsolatedTeacherVariants(checked, items: document.items)
+                let scope = ImportWeekScope.defaultScope(detectedWeek: detectedWeek, hasPerCourseWeeks: checked.contains { !$0.weeks.isEmpty })
+                applyWeekScope(scope, detectedWeek: detectedWeek, to: &checked)
+                return ImportOutcome(drafts: checked, engine: .rules, detectedTeachingWeek: detectedWeek,
+                                     hasUnlabeledGridCells: grid.hasUnlabeledCells)
+            }
+        }
         let ruleDrafts = ruleBasedDrafts(items: document.items, plain: plain, slots: slots)
         let ruleScore = quality(ruleDrafts)
         // 课程数和教室字段完整，不代表整张课表已识别完整。
@@ -138,14 +149,6 @@ enum ScheduleImporter {
     }
 
     private static func ruleBasedDrafts(items: [TextItem], plain: String, slots: [PeriodSlot]) -> [CourseDraft] {
-        // The intersection of two verified axes is stronger evidence than
-        // an alternative parser guessing a different row/column from the same text.
-        if let explicit = HorizontalGridParser.parseExplicitGrid(items, slots: slots) {
-            let clean = dedupe(explicit.filter(isAcceptableDraft))
-            if clean.count >= 2, clean.count == explicit.count {
-                return standardizeIsolatedTeacherVariants(clean, items: items)
-            }
-        }
         if let cards = HorizontalGridParser.parseDayCards(items, slots: slots) {
             let clean = dedupe(cards.filter(isAcceptableDraft))
             if clean.count == cards.count { return clean }
@@ -175,7 +178,7 @@ enum ScheduleImporter {
                 }.count
 
                 if pair.0 == "lines" {
-                    let withPeriod = clean.filter { $0.startPeriod > 0 }.count
+                    let withPeriod = clean.filter { $0.startPeriod > 0 || $0.hasClockTime }.count
                     score = withPeriod * 3
                     if withPeriod < 3 { score = min(score, 2) }
                 }
@@ -279,7 +282,7 @@ enum ScheduleImporter {
             if !draft.weeks.isEmpty { s += 2 }
             if draft.name.contains("@") { s -= 8 }
             if draft.name.count <= 3 { s -= 8 }
-            if draft.startPeriod <= 0 { s -= 6 }
+            if draft.startPeriod <= 0 && !draft.hasClockTime { s -= 6 }
             if draft.name.count <= 4 && draft.classroom.isEmpty { s -= 6 }
             if draft.name.contains("楼") || draft.name.contains("馆") { s -= 6 }
             if draft.startPeriod >= 1, draft.endPeriod >= draft.startPeriod { s += 4 }
@@ -306,7 +309,9 @@ enum ScheduleImporter {
             if result[index].classroom.isEmpty { result[index].classroom = draft.classroom }
             if result[index].teacher.isEmpty { result[index].teacher = draft.teacher }
             if fillWeeks, result[index].weeks.isEmpty { result[index].weeks = draft.weeks }
-            if result[index].startPeriod <= 0, draft.startPeriod > 0 {
+            if result[index].startPeriod <= 0, draft.startPeriod > 0,
+               !result[index].hasClockTime ||
+                (result[index].startMinutes == draft.startMinutes && result[index].endMinutes == draft.endMinutes) {
                 result[index].startPeriod = draft.startPeriod
                 result[index].endPeriod = draft.endPeriod
             }
@@ -329,12 +334,18 @@ enum ScheduleImporter {
         if !a.weeks.isEmpty, !b.weeks.isEmpty, Set(a.weeks) != Set(b.weeks) { return false }
         if a.startPeriod > 0, a.endPeriod >= a.startPeriod,
            b.startPeriod > 0, b.endPeriod >= b.startPeriod {
-            return a.startPeriod == b.startPeriod && a.endPeriod == b.endPeriod
+            guard a.startPeriod == b.startPeriod && a.endPeriod == b.endPeriod else { return false }
+            return !a.hasClockTime || !b.hasClockTime ||
+                (a.startMinutes == b.startMinutes && a.endMinutes == b.endMinutes)
         }
-        // Only compare clock times when a complete period pair is unavailable.
-        return a.endMinutes > a.startMinutes && b.endMinutes > b.startMinutes
-            && abs(a.startMinutes - b.startMinutes) <= 10
-            && abs(a.endMinutes - b.endMinutes) <= 10
+        if a.startPeriod <= 0, b.startPeriod <= 0 {
+            return a.hasClockTime && b.hasClockTime &&
+                a.startMinutes == b.startMinutes && a.endMinutes == b.endMinutes
+        }
+        // Without two period labels, clock ranges must match exactly.
+        // Nearby clock ranges can be deliberate schedule differences.
+        return a.hasClockTime && b.hasClockTime &&
+            a.startMinutes == b.startMinutes && a.endMinutes == b.endMinutes
     }
 
     private static func dedupe(_ drafts: [CourseDraft]) -> [CourseDraft] {

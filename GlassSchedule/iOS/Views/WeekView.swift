@@ -22,8 +22,12 @@ struct WeekView: View {
         return Array(1...((showWeekend || hasWeekendClass) ? 7 : 5))
     }
 
-    private var timelineStart: Int { slots.map(\.startMinutes).min() ?? 8 * 60 }
-    private var timelineEnd: Int { max(timelineStart + 60, slots.map(\.endMinutes).max() ?? 22 * 60) }
+    private var timelineStart: Int {
+        min(slots.map(\.startMinutes).min() ?? 8 * 60, courses.map(\.startMinutes).min() ?? 24 * 60)
+    }
+    private var timelineEnd: Int {
+        max(timelineStart + 60, slots.map(\.endMinutes).max() ?? 22 * 60, courses.map(\.endMinutes).max() ?? 0)
+    }
 
     var body: some View {
         NavigationStack {
@@ -147,13 +151,13 @@ struct WeekView: View {
     }
 
     private func resolvedStart(_ course: Course) -> Int {
-        if let s = PeriodTable.slot(course.startPeriod, in: slots) { return s.startMinutes }
-        return course.startMinutes
+        if course.endMinutes > course.startMinutes { return course.startMinutes }
+        return PeriodTable.slot(course.startPeriod, in: slots)?.startMinutes ?? course.startMinutes
     }
 
     private func resolvedEnd(_ course: Course) -> Int {
-        if let e = PeriodTable.slot(course.endPeriod, in: slots) { return e.endMinutes }
-        return max(course.startMinutes + 1, course.endMinutes)
+        if course.endMinutes > course.startMinutes { return course.endMinutes }
+        return PeriodTable.slot(course.endPeriod, in: slots)?.endMinutes ?? course.startMinutes + 1
     }
 
     private func date(for day: Int) -> Date {

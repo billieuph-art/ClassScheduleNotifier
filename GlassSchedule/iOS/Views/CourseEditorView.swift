@@ -60,14 +60,17 @@ struct CourseEditorView: View {
                         ForEach(1...7, id: \.self) { Text(WeekdayName.full($0)).tag($0) }
                     }
                     Picker("开始节次", selection: $startPeriod) {
+                        Text("不设节次（自定义时间）").tag(0)
                         ForEach(slots) { Text("第\($0.index)节").tag($0.index) }
                     }
                     .onChange(of: startPeriod) { _, value in
-                        if endPeriod < value { endPeriod = value }
+                        if value == 0 { endPeriod = 0 }
+                        else if endPeriod < value { endPeriod = value }
                         applySlotTimes()
                     }
                     Picker("结束节次", selection: $endPeriod) {
-                        ForEach(slots.filter { $0.index >= startPeriod }) { Text("第\($0.index)节").tag($0.index) }
+                        if startPeriod == 0 { Text("不设节次").tag(0) }
+                        else { ForEach(slots.filter { $0.index >= startPeriod }) { Text("第\($0.index)节").tag($0.index) } }
                     }
                     .onChange(of: endPeriod) { _, _ in applySlotTimes() }
                     DatePicker("上课时间", selection: $start, displayedComponents: .hourAndMinute)

@@ -71,9 +71,22 @@ enum LiveOCRCandidateTests {
 
         let timed = draft("工程造价", start: 0, end: 0, from: 480, to: 580)
         let periods = draft("工程造价", teacher: "刘老师", from: 485, to: 585)
-        let timeMatch = ScheduleImporter.fuseCandidates(primary: [timed], secondary: [periods])
+        let timeMatch = ScheduleImporter.fuseCandidates(primary: [timed],
+            secondary: [draft("工程造价", teacher: "刘老师", from: 480, to: 580)])
         check(timeMatch.count == 1 && timeMatch[0].startPeriod == 1 && timeMatch[0].teacher == "刘老师",
               "clock time supplies a fallback when periods are missing")
+        let distinctClockRanges = ScheduleImporter.fuseCandidates(primary: [timed], secondary: [periods])
+        check(distinctClockRanges.count == 2 && distinctClockRanges.contains { $0.startPeriod == 0 && $0.startMinutes == 480 },
+              "a neighboring but different clock range never overwrites an explicit time")
+        var custom = draft("环境工程", start: 0, end: 0, from: 507, to: 579)
+        custom.complete(with: PeriodTable.defaultSlots, preferPeriods: false)
+        check(custom.startPeriod == 0 && custom.startMinutes == 507 && custom.endMinutes == 579 && custom.canCommit,
+              "custom clock time remains exact and can be saved without a period")
+        var stated = draft("环境工程", start: 1, end: 2, from: 507, to: 579)
+        stated.complete(with: PeriodTable.defaultSlots, preferPeriods: true)
+        check(stated.startPeriod == 1 && stated.startMinutes == 507 && stated.endMinutes == 579,
+              "printed period and printed clock times can coexist")
+
         let otherTime = draft("工程造价", start: 0, end: 0, from: 600, to: 695)
         check(timed.dedupeKey != otherTime.dedupeKey, "separate clock-only occurrences are not deduplicated")
 
@@ -113,6 +126,44 @@ enum LiveOCRCandidateTests {
             && $0.classroom == "教二楼405" }, "production importer retains the second weekday's class")
         check(imported.contains { $0.name == "机械制造基础" && $0.weekday == 3 && $0.classroom == "教三楼501" },
               "production importer retains the third weekday's class")
+
+        // Deliberately omit Tuesday and the middle period label while leaving
+        // their fully recognized cells present. Only anchored intersections are safe.
+        var partial = [
+            token("周一", 0.25, 0.08), token("周三", 0.63, 0.08), token("周四", 0.82, 0.08),
+            token("第1-2节", 0.05, 0.27), token("第5-6节", 0.05, 0.77),
+        ]
+        for (i,x) in [0.25,0.44,0.63,0.82].enumerated() {
+            for (j,y) in [0.27,0.52,0.77].enumerated() {
+                partial += [
+                    token("环境工程", x, y - 0.035), token("教师：刘宁", x, y),
+                    token("A\(410 + i*3+j)", x, y + 0.035),
+                ]
+            }
+        }
+        let cropped = await ScheduleImporter.parse(ExtractedDocument(items: partial))
+        check(cropped.drafts.count == 6 && cropped.hasUnlabeledGridCells &&
+              Set(cropped.drafts.map(\.weekday)) == Set([1,3,4]) &&
+              Set(cropped.drafts.map(\.startPeriod)) == Set([1,5]),
+              "missing weekday and period headers never send hidden cells to neighboring slots")
+
+        var customGrid = [
+            token("周一", 0.34, 0.08), token("周二", 0.72, 0.08),
+            token("08:27–09:39", 0.05, 0.31), token("11:21–12:48", 0.05, 0.68),
+        ]
+        for (i,x) in [0.34,0.72].enumerated() {
+            for (j,y) in [0.31,0.68].enumerated() {
+                customGrid += [
+                    token("专业英语", x, y - 0.035), token("教师：周宁", x, y),
+                    token("A\(511 + i*2+j)", x, y + 0.035),
+                ]
+            }
+        }
+        let timedGrid = await ScheduleImporter.parse(ExtractedDocument(items: customGrid))
+        check(timedGrid.drafts.count == 4 && timedGrid.drafts.allSatisfy { $0.startPeriod == 0 && $0.canCommit } &&
+              Set(timedGrid.drafts.map(\.startMinutes)) == Set([507,681]) &&
+              Set(timedGrid.drafts.map(\.endMinutes)) == Set([579,768]),
+              "nonstandard printed clock headers retain exact times, not nearest defaults")
 
         // These positioned text tokens were captured from Apple Vision
         // using generated schedules, not manually idealized bounding boxes.
