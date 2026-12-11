@@ -2,6 +2,7 @@ name: GlassSchedule IPA
 
 on:
   push:
+    branches: ['dot/review/release-127da3f']
     paths:
       - "GlassSchedule/**"
       - ".github/workflows/glass-schedule-ipa.yml"
@@ -85,6 +86,12 @@ jobs:
               echo "Lite: removed PlugIns (Info.plist Live Activities keys kept like v1.0.11)"
             fi
 
+            # Set executable permissions before signing; never mutate app bundle after sealing.
+            chmod +x "$APP/GlassSchedule"
+            if [ -d "$APP/PlugIns" ]; then
+              find "$APP/PlugIns" -type f -name 'GlassScheduleWidgets' -exec chmod +x {} +
+            fi
+
             # 与可安装的 v1.0.7/1.0.11 一致：先扩展后主包 ad-hoc 签名（含 DER）
             if [ -d "$APP/PlugIns" ]; then
               for appex in "$APP"/PlugIns/*.appex; do
@@ -92,12 +99,6 @@ jobs:
                 codesign --force --sign - --timestamp=none --generate-entitlement-der "$appex"
               done
             fi
-            # Set executable permissions before signing; never mutate app bundle after sealing.
-            chmod +x "$APP/GlassSchedule"
-            if [ -d "$APP/PlugIns" ]; then
-              find "$APP/PlugIns" -type f -name 'GlassScheduleWidgets' -exec chmod +x {} \\;
-            fi
-
             codesign --force --sign - --timestamp=none --generate-entitlement-der "$APP"
             codesign --verify --deep --strict --verbose=2 "$APP"
             codesign -dv --verbose=2 "$APP" || true
@@ -151,37 +152,20 @@ jobs:
             GlassSchedule/GlassSchedule-sideload-lite.ipa
 
       - name: Publish release
-        # Review branches build artifacts, but must not publish a prerelease.
-        if: ${{ !startsWith(github.ref, 'refs/heads/dot/review/') }}
+        if: ${{ github.ref == 'refs/heads/dot/review/release-127da3f' }}
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: glass-schedule-sideload-${{ github.run_number }}
-          name: Classio 侧载版 IPA ${{ github.run_number }}（v1.0.24）
-          target_commitish: ${{ github.sha }}
+          tag_name: classio-1.0.24-ocr-127da3f
+          name: Classio 1.0.24 课表导入更新（侧载预发布）
+          target_commitish: 127da3f4c18d4065d0daed288c31f708635dc759
           prerelease: true
           files: |
             GlassSchedule/GlassSchedule-sideload.ipa
             GlassSchedule/GlassSchedule-sideload-lite.ipa
           body: |
-            ## Classio 侧载专用包（v1.0.24）
+            ## 课表导入更新
+            - 改进横竖课表、长课名换行、缺表头与斜拍截图的识别。
+            - 支持多页扫描 PDF、提取带文字的 PDF，并保留原始上课时间。
+            - ICS 支持单双周，并跳过明确标记停课的日期。
 
-            ### 本版（SideStore IPA 归档修复 + 超星漏课修复）
-            - 修正 IPA ZIP 归档生成方式，确保根目录只有 Payload，且包含标准 Payload/GlassSchedule.app 路径
-            - 归档前完成所有可执行权限设置，再执行代码签名；增加严格签名校验、ZIP CRC 与根目录校验
-            - 稀疏网格解析不再独占最终结果；当识别课程少于 4 条或覆盖星期少于 3 天时，融合其他解析器的独立课程候选
-            - 候选融合要求同星期、相同节次/时间且课名相似才补充字段，避免仅因教室相同误合并不同课程
-            - 只有至少 4 条课程且覆盖至少 3 个星期，才给予超星网格完整性加权
-
-            ### 前序版式能力
-            - 新增「星期在左侧按行排列、节次在顶部按列排列」的横向课表解析，同时保留星期列式和超星竖排识别
-            - 按单元格空间位置关联课程名称、教师、教室、周次和节次/时间，减少横纵版式错位
-            - 支持教师与课程名同一行、教室楼栋与门牌拆行、纯数字门牌及单字星期表头
-            - 缺少可靠时间时不猜测时间；不完整项目保留在导入确认流程中，不会静默写入
-
-            ### 安装
-            1. **需要灵动岛实时活动和小组件时，使用 `GlassSchedule-sideload.ipa`（完整版，保留扩展）**
-            2. `GlassSchedule-sideload-lite.ipa` 会移除 PlugIns 扩展，兼容性更高，但小组件/实时活动可能不可用
-            3. 需要通过 Sideloadly 等侧载工具重签安装；最低要求 **iOS 26+**
-            4. 如安装器要求先卸载旧版，请先备份课表数据再操作
-
-            Bundle ID：`com.billieuphart.glassschedule`
+            完整版保留小组件扩展；Lite 不含扩展，侧载遇到扩展问题时可试。均需重签，最低 iOS 26。已在模拟器验证导入，尚未验证真机侧载。不建议在没备份的情况下卸载旧版。
