@@ -128,29 +128,6 @@ func chaoxingBlocks(_ items: [FakeItem]) -> [[FakeItem]] {
     return result
 }
 
-func roomsCompatible(_ a: String, _ b: String) -> Bool {
-    if a == b || a.isEmpty || b.isEmpty { return true }
-    return a.hasPrefix(b) || b.hasPrefix(a)
-}
-
-func mergeAdjacent(_ drafts: [(day: Int, name: String, room: String, start: Int, end: Int)])
-    -> [(day: Int, name: String, room: String, start: Int, end: Int)] {
-    let sorted = drafts.sorted { ($0.day, $0.start) < ($1.day, $1.start) }
-    var result: [(day: Int, name: String, room: String, start: Int, end: Int)] = []
-    for d in sorted {
-        if var last = result.last,
-           last.day == d.day, last.name == d.name, roomsCompatible(last.room, d.room),
-           d.start == last.end + 1, d.end - last.start + 1 <= 4 {
-            last.end = d.end
-            if last.room.count < d.room.count { last.room = d.room }
-            result[result.count - 1] = last
-        } else {
-            result.append(d)
-        }
-    }
-    return result
-}
-
 // MARK: - Fixture: 超星第13周
 
 var failed = 0
@@ -203,7 +180,7 @@ for item in all {
     expect(day == expected, "列归属 \(item.text)@x=\(item.x) → \(day ?? -1) 期望 \(expected)")
 }
 
-// 3) 按列切块 + 解析 + 合并相邻同课
+// 3) 按列切块，每个有独立教室标记的课块保留一条
 var drafts: [(day: Int, name: String, room: String, start: Int, end: Int)] = []
 for day in 1...7 {
     let colItems = all.filter { owner(of: $0.x, bounds: bounds) == day }
@@ -225,42 +202,23 @@ for day in 1...7 {
     }
 }
 
-let merged = mergeAdjacent(drafts)
-
-func find(_ day: Int) -> [(String, String, Int, Int)] {
-    merged.filter { $0.day == day }.map { ($0.name, $0.room, $0.start, $0.end) }
+for (day, room) in [(1,"2313"),(2,"1216"),(3,"2209")] {
+    let pair = drafts.filter { $0.day == day }
+    expect(pair.map(\.start) == [1,3] && pair.map(\.end) == [2,4] &&
+        pair.allSatisfy { $0.name == "水利工程造价二" && $0.room == room },
+        "星期\(day) 1-2、3-4 两个独立课块 @\(room)")
 }
-
-let mon = find(1)
-expect(mon.count == 1, "周一应 1 门（两格合并）实际 \(mon.count)")
-if let m = mon.first {
-    expect(m.0 == "水利工程造价二" && m.1 == "2313" && m.2 == 1 && m.3 == 4, "周一 1-4 @2313 → \(m)")
-}
-
-let tue = find(2)
-expect(tue.count == 1, "周二应 1 门 实际 \(tue.count)")
-if let t = tue.first {
-    expect(t.0 == "水利工程造价二" && t.1 == "1216" && t.2 == 1 && t.3 == 4, "周二 1-4 @1216 → \(t)")
-}
-
-let wed = find(3)
-expect(wed.count == 1, "周三应 1 门 实际 \(wed.count)")
-if let w = wed.first {
-    expect(w.0 == "水利工程造价二" && w.1 == "2209" && w.2 == 1 && w.3 == 4, "周三 1-4 @2209 → \(w)")
-}
-
-let fri = find(5)
-expect(fri.count == 1, "周五应 1 门 实际 \(fri.count)")
-if let f = fri.first {
-    expect(f.0 == "水利造价软件应用" && f.1 == "2212" && f.2 == 3 && f.3 == 4, "周五 3-4 @2212 → \(f)")
-}
+let fri = drafts.filter { $0.day == 5 }
+expect(fri.count == 1 && fri[0].name == "水利造价软件应用" && fri[0].room == "2212" &&
+       fri[0].start == 3 && fri[0].end == 4, "周五 3-4 @2212")
+expect(drafts.count == 7, "一共七个课块")
 
 // 4) 禁止确认页曾出现的脏名
 let dirty = ["水利工", "程造价", "水利工水利工水利造", "程造价程造价软件", "程造价软件"]
-for name in merged.map(\.name) {
+for name in drafts.map(\.name) {
     expect(!dirty.contains(name), "不得出现脏课名: \(name)")
 }
-expect(merged.allSatisfy { $0.room.count >= 4 }, "教室号至少 4 位")
+expect(drafts.allSatisfy { $0.room.count >= 4 }, "教室号至少 4 位")
 
 // 5) 模拟串列：若错误把周二字塞进周一，join 会重复——检测应失败于解析策略
 let leaked = join(["水利工", "程造价", "二@231", "3", "水利工", "程造价", "二@121", "6"])

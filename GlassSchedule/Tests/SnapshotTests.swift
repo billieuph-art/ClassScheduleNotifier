@@ -15,6 +15,23 @@ import AppKit
         #else
         let document = try await TextExtractor.extract(cgImage: NSBitmapImageRep(data: png)!.cgImage!)
         #endif
+        try await verify(document, label: "native")
+        // Force the failure mode: the first OCR scan retained just the axes.
+        // Recover every course and the week from pixels, with no text hints.
+        #if canImport(UIKit)
+        let pixels = UIImage(data: png)!.normalizedCGImage()!
+        #else
+        let pixels = NSBitmapImageRep(data: png)!.cgImage!
+        #endif
+        let axes = document.items.filter {
+            ($0.rect.midY > 0.17 && $0.rect.midY < 0.225) ||
+                ($0.rect.midY > 0.225 && $0.rect.midX < 0.08)
+        }
+        let recovered = await TextExtractor.readGrid(pixels, items: axes)
+        try await verify(recovered, label: "first scan lost banner and card text")
+    }
+
+    static func verify(_ document: ExtractedDocument, label: String) async throws {
         let outcome = await ScheduleImporter.parse(document)
         var drafts = outcome.drafts
         for i in drafts.indices { drafts[i].applyImportSafety() }
@@ -32,7 +49,7 @@ import AppKit
             course.startMinutes == PeriodTable.slot(course.startPeriod, in: slots)?.startMinutes &&
             course.endMinutes == PeriodTable.slot(course.endPeriod, in: slots)?.endMinutes
         }
-        print("snapshot: detected week \(String(describing: outcome.detectedTeachingWeek)), cards \(document.printedCards.count), preview \(drafts.count), savable \(saved.count)")
+        print("snapshot \(label): detected week \(String(describing: outcome.detectedTeachingWeek)), cards \(document.printedCards.count), preview \(drafts.count), savable \(saved.count)")
         print("result:", actual)
         guard outcome.detectedTeachingWeek == 13, !outcome.hasUnlabeledGridCells,
               drafts.count == 7, actual == expected, fieldsOK else {

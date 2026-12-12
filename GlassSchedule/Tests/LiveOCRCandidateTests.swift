@@ -132,6 +132,25 @@ enum LiveOCRCandidateTests {
         check(named.drafts.first { $0.weekday == 5 }?.teacher == "陈晓明",
               "a printed teacher label on a colored card is preserved")
 
+        let noBanner = await ScheduleImporter.parse(ExtractedDocument(
+            items: Array(printedTokens.dropFirst()), printedCards: printedCards))
+        check(noBanner.drafts.count == 7 && noBanner.detectedTeachingWeek == nil,
+              "a lost banner cannot collapse separate printed cards or invent a week")
+        var rawGrid = printedTokens.filter { !$0.text.contains("/") }
+        rawGrid[1].text = "周一"
+        for card in printedCards {
+            for (line, text) in card.lines.enumerated() {
+                rawGrid.append(printedToken(text, card.rect.midX, card.rect.minY + 0.017 + Double(line)*0.021))
+            }
+        }
+        let fallback = await ScheduleImporter.parse(ExtractedDocument(items: rawGrid))
+        check(fallback.drafts.map(\.dedupeKey).sorted() == printed.drafts.map(\.dedupeKey).sorted(),
+              "text fallback keeps separate @room markers even without any color rectangles")
+        check(TeachingWeekDetector.currentWeek(in: "第 13 週 (本週)") == 13 &&
+              TeachingWeekDetector.currentWeek(in: "第1-16周") == nil &&
+              ImportWeekScope.screenshotWeek.weeks(detectedWeek: 22) == [22],
+              "numbered week scope is distinct from ranges and supports late-term weeks")
+
         let adjacentOdd = draft("工程造价", room: "231", weeks: [1, 3, 5])
         let adjacentEven = draft("工程造价", start: 3, end: 4, room: "2313", weeks: [2, 4, 6])
         let adjacentEvenUnknown = draft("工程造价", start: 3, end: 4, room: "2313")

@@ -218,7 +218,7 @@ enum SemesterCalendar {
 /// 从超星等截图顶栏「第13周 (本周)」识别当前教学周（不含「第1-16周」区间）。
 enum TeachingWeekDetector {
     private static let pattern = try! NSRegularExpression(
-        pattern: #"第\s*(\d{1,2})\s*周(?:\s*[（(]\s*本周\s*[）)])?"#
+        pattern: #"第\s*(\d{1,2})\s*[周週](?:\s*[（(]\s*本[周週]\s*[）)])?"#
     )
 
     static func currentWeek(in text: String) -> Int? {
@@ -231,7 +231,7 @@ enum TeachingWeekDetector {
             let full = ns.substring(with: match.range)
             // 跳过「第1-16周」这类上课周次区间
             if full.contains("-") || full.contains("－") || full.contains("—") || full.contains("~") { continue }
-            if full.contains("本周") { return week }
+            if full.contains("本周") || full.contains("本週") { return week }
             if best == nil { best = week }
         }
         return best
@@ -267,7 +267,7 @@ enum ImportWeekScope: String, CaseIterable, Identifiable {
         case .autoDetected:
             return [] // 不覆盖，由 applyWeekScope 跳过
         case .screenshotWeek:
-            if let w = detectedWeek, (1...maxWeek).contains(w) { return [w] }
+            if let w = detectedWeek, (1...30).contains(w) { return [w] }
             return []
         case .oddWeeks:
             return Array(stride(from: 1, through: maxWeek, by: 2))

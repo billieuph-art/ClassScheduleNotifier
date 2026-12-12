@@ -15,11 +15,11 @@ import sys,json
 devices=json.load(sys.stdin)["devices"]
 phones=[d for v in sorted(devices,reverse=True) if ".iOS-26-" in v for d in devices[v] if "iPhone" in d["name"]]
 print(next((d for d in phones if "17 Pro Max" in d["name"]),phones[0])["udid"])')
-  xcrun simctl bootstatus "$udid" -b > "$tmp/boot.log" &
+  xcrun simctl bootstatus "$udid" -b | tail -n 5 &
   boot=$!
   xcrun --sdk iphonesimulator swiftc -target "$(uname -m)-apple-ios26.0-simulator" \
     "${flags[@]}" "${sources[@]}"
-  wait "$boot"
+  echo "Simulator executable built"; wait "$boot"; echo "Device ready"
   xcrun simctl spawn "$udid" "$tmp/snapshot" "$fixture"
 else
   swiftc "${flags[@]}" "${sources[@]}"

@@ -461,9 +461,14 @@ enum GridHeuristicParser {
         var drafts: [CourseDraft] = []
         for page in Set(allItems.map(\.page)).sorted() {
             let cleaned = OCRCleanup.dedupeItems(allItems.filter { $0.page == page })
-            drafts += parsePage(cleaned, slots: slots)
+            let pageDrafts = parsePage(cleaned, slots: slots)
+            // Each complete course@room block is a separate booking. A
+            // second room marker is evidence even if the two titles match.
+            // Never join the last booking of one page to the next page.
+            let separate = cleaned.contains { $0.text.contains("@") || $0.text.contains("＠") }
+            drafts += separate ? pageDrafts : mergeAdjacent(pageDrafts, slots: slots)
         }
-        return mergeAdjacent(drafts, slots: slots)
+        return drafts
     }
 
     private static func parsePage(_ items: [TextItem], slots: [PeriodSlot]) -> [CourseDraft] {
@@ -910,7 +915,7 @@ enum GridHeuristicParser {
     }
 
     /// 同一天、同名、同周次、教师不冲突、教室兼容且节次相连时合并。
-    /// 超星常见 1-2 与 3-4 两格同课 → 合成 1-4；教室「231」与「2313」视为同一间（取更长）。
+    /// 仅用于没有独立课块标记的普通网格。
     static func mergeAdjacent(_ drafts: [CourseDraft], slots: [PeriodSlot]) -> [CourseDraft] {
         let sorted = drafts.sorted { ($0.weekday, $0.startPeriod, $0.startMinutes) < ($1.weekday, $1.startPeriod, $1.startMinutes) }
         var result: [CourseDraft] = []

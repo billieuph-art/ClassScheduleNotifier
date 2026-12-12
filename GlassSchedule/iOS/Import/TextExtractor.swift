@@ -79,18 +79,57 @@ enum TextExtractor {
         }
         items = await recoverWeekdayGaps(cgImage, initial: items, page: 0)
         guard !items.isEmpty else { throw ImportError.empty }
-        let cards: [PrintedCourseCard]
-        if TeachingWeekDetector.currentWeek(in: items.map(\.text).joined(separator: " ")) != nil,
-           items.filter({ HorizontalGridParser.explicitDayLabel($0.text) != nil }).count >= 3,
-           items.contains(where: { $0.text.contains("@") || $0.text.contains("＠") }) {
-            cards = await recognizePrintedCards(cgImage, items: items)
-        } else {
-            cards = []
-        }
-        return ExtractedDocument(items: items, plainText: "", printedCards: cards)
+        return await readGrid(cgImage, items: items)
     }
 
-    private static func recognizePrintedCards(_ image: CGImage, items: [TextItem]) async -> [PrintedCourseCard] {
+    /// Full-frame OCR can lose the blue header and all the white room
+    /// markers together. Locate the rectangles independently of both.
+    static func readGrid(_ image: CGImage, items: [TextItem]) async -> ExtractedDocument {
+        let plain = ExtractedDocument(items: items)
+        let headings = items.filter {
+            $0.rect.midY < 0.28 && HorizontalGridParser.explicitDayLabel($0.text) != nil
+        }
+        guard headings.count >= 3 else { return plain }
+        let headerY = headings.map(\.rect.midY).sorted()[headings.count / 2]
+        let rects = saturatedCardRects(image).filter { $0.minY > headerY }
+        guard rects.count >= 2 else { return plain }
+        let cards = await recognizePrintedCards(image, items: items, rects: rects)
+        guard cards.contains(where: { $0.lines.contains { $0.contains("@") || $0.contains("＠") } }) else {
+            return plain
+        }
+        var document = ExtractedDocument(items: items, printedCards: cards)
+        let heading = items.filter { $0.rect.midY < headerY }
+        document.snapshotWeek = TeachingWeekDetector.currentWeek(in: LayoutRows.group(heading)
+            .map { $0.map(\.text).joined(separator: " ") }.joined(separator: "\n"))
+        if document.snapshotWeek == nil {
+            document.snapshotWeek = await readWeekBanner(image, above: headerY)
+        }
+        return document
+    }
+
+    /// Only a printed, numbered week can set the scope. Do not use the
+    /// device's date or a number from a classroom as a substitute.
+    private static func readWeekBanner(_ image: CGImage, above headerY: CGFloat) async -> Int? {
+        let width = CGFloat(image.width), bottom = CGFloat(image.height) * headerY
+        guard bottom > 20 else { return nil }
+        for frame in [
+            CGRect(x: 0, y: bottom * 0.45, width: width, height: bottom * 0.5),
+            CGRect(x: 0, y: 0, width: width, height: bottom * 0.96)
+        ] {
+            if Task.isCancelled { break }
+            guard let banner = image.cropping(to: frame.integral) else { continue }
+            for crop in [banner, printedCardContrast(banner)].compactMap({ $0 }) {
+                guard let tokens = try? await recognize(crop, page: 0) else { continue }
+                for line in LayoutRows.group(tokens) {
+                    let text = line.map(\.text).joined()
+                    if let week = TeachingWeekDetector.currentWeek(in: text) { return week }
+                }
+            }
+        }
+        return nil
+    }
+
+    private static func recognizePrintedCards(_ image: CGImage, items: [TextItem], rects: [CGRect]) async -> [PrintedCourseCard] {
         let width = CGFloat(image.width), height = CGFloat(image.height)
         func lines(_ tokens: [TextItem]) -> [String] {
             LayoutRows.group(tokens).map { $0.map(\.text).joined() }
@@ -104,7 +143,7 @@ enum TextExtractor {
             return titleLength * 3 + min(numberLength, 5) + min(lines.count, 5)
         }
         var cards: [PrintedCourseCard] = []
-        for rect in saturatedCardRects(image) {
+        for rect in rects {
             if Task.isCancelled { break }
             let pixels = CGRect(x: rect.minX * width, y: rect.minY * height,
                                 width: rect.width * width, height: rect.height * height).integral

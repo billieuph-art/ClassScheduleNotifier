@@ -20,6 +20,7 @@ struct ExtractedDocument {
     var plainText: String = ""
     var icsCourses: [CourseDraft] = []
     var printedCards: [PrintedCourseCard] = []
+    var snapshotWeek: Int? = nil
 }
 
 enum LayoutRows {

@@ -67,7 +67,7 @@ enum ScheduleImporter {
         let plain = [document.plainText, rowsText].filter { !$0.isEmpty }.joined(separator: "\n")
         let aiInput = [layout, document.items.isEmpty ? document.plainText : ""].filter { !$0.isEmpty }.joined(separator: "\n")
 
-        let detectedWeek = TeachingWeekDetector.currentWeek(in: plain)
+        let detectedWeek = document.snapshotWeek ?? TeachingWeekDetector.currentWeek(in: plain)
         // A stored screenshot may be from another teaching week. Reading it
         // must not move the user's semester, even before they tap Save.
         if let cards = GridHeuristicParser.parsePrintedCards(document.printedCards, items: document.items, slots: slots) {
