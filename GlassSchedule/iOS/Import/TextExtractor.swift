@@ -149,19 +149,36 @@ enum TextExtractor {
                                 width: rect.width * width, height: rect.height * height).integral
                 .intersection(CGRect(x: 0, y: 0, width: width, height: height))
             guard let crop = image.cropping(to: pixels) else { continue }
-            var candidates = [lines(items.filter { rect.contains(CGPoint(x: $0.rect.midX, y: $0.rect.midY)) })]
+            var candidates = [lines(items.filter {
+                $0.rect.width <= rect.width * 1.12 &&
+                rect.contains(CGPoint(x: $0.rect.midX, y: $0.rect.midY))
+            })]
             // White text on pastel cards can disappear from Vision. Read it
             // again as dark text on a padded white canvas, independent of color.
             if let contrast = printedCardContrast(crop),
                let recognized = try? await recognize(magnifyHeader(contrast) ?? contrast, page: 0) {
                 candidates.append(lines(recognized))
             }
-            if candidates.map(score).max() ?? 0 < 23 ||
+            // A marker ending in three digits can already score well even
+            // when a wrapped last digit was missed. Compare the original
+            // crop too; only this card may supply the extra digit.
+            let shortRoom = candidates.allSatisfy { candidate in
+                OCRTextJoiner.join(candidate).range(of: #"@[A-Za-z0-9-]{4,}"#, options: .regularExpression) == nil
+            }
+            if shortRoom || (candidates.map(score).max() ?? 0) < 23 ||
                 candidates.contains(where: { $0.contains(where: { $0.hasPrefix("@") }) }),
                let recognized = try? await recognize(magnifyHeader(crop) ?? crop, page: 0) {
                 candidates.append(lines(recognized))
             }
+            if shortRoom, let contrast = printedCardContrast(crop),
+               candidates.allSatisfy({ OCRTextJoiner.join($0).range(of: #"@[A-Za-z0-9-]{4,}"#, options: .regularExpression) == nil }),
+               let seen = try? await recognize(contrast, page: 0) {
+                candidates.append(lines(seen))
+            }
             var selected = candidates.max { score($0) < score($1) } ?? []
+            #if SNAPSHOT_TEST
+            if shortRoom { print("card room rescan:", candidates) }
+            #endif
             // Vision may read a wrapped line as "@220" in one pass and
             // "二@220" in another. Recover the actual missing glyph only
             // from this same card and the exact same printed room fragment.

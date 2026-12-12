@@ -126,6 +126,12 @@ enum LiveOCRCandidateTests {
               "two adjacent identical Tuesday cards retain both exact time spans and wrapped room 1216")
         check(SharedSettings.semesterStart == beforeImport && printed.detectedTeachingWeek == 13,
               "importing a historical snapshot does not shift the existing semester")
+        var clipped = printedCards
+        clipped[2].lines = ["水利工", "程造价", "二@121|", "6"]
+        clipped[3].lines = ["水利工", "程造价", "二@121"]
+        let roomRetry = await ScheduleImporter.parse(ExtractedDocument(items: printedTokens, printedCards: clipped))
+        check(roomRetry.drafts.filter { $0.weekday == 2 }.sorted { $0.startPeriod < $1.startPeriod }.map(\.classroom) == ["1216","121"],
+              "strip OCR border before a wrapped digit but never borrow digits from an adjacent card")
         var withTeacher = printedCards
         withTeacher[6].lines.append("任课教师：陈晓明")
         let named = await ScheduleImporter.parse(ExtractedDocument(items: printedTokens, printedCards: withTeacher))

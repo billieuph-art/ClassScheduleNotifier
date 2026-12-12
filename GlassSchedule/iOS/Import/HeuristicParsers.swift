@@ -638,7 +638,17 @@ enum GridHeuristicParser {
         }
         guard !lines.isEmpty else { return nil }
 
-        let glued = OCRTextJoiner.join(lines)
+        // A crop edge can be read as a vertical stroke after the room
+        // prefix. Strip it only when the next line supplies actual digits.
+        var normalized = lines.map { $0.replacingOccurrences(of: "＠", with: "@") }
+        for i in normalized.indices.dropLast() where normalized[i].contains("@") {
+            let suffix = normalized[i + 1].trimmingCharacters(in: .whitespaces)
+            guard (1...3).contains(suffix.count), suffix.allSatisfy(\.isNumber) else { continue }
+            normalized[i] = normalized[i].replacingOccurrences(of: #"(?<=\d)[|｜丨\s]+$"#,
+                                                                with: "", options: .regularExpression)
+        }
+        let glued = OCRTextJoiner.join(normalized)
+            .replacingOccurrences(of: #"@\s+"#, with: "@", options: .regularExpression)
         var name = ""
         var classroom = ""
 
