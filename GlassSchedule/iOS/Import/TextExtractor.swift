@@ -242,7 +242,20 @@ enum TextExtractor {
         let w = CGFloat(image.width), h = CGFloat(image.height)
         let full = CGRect(x: 0, y: 0, width: w, height: h)
         var out = initial
-        for (left, right) in zip(known, known.dropFirst()) where right.0 > left.0 + 1 {
+        // A missing first/last label has no pair of enclosing anchors.
+        // Extrapolate search regions only. Never emit a synthetic weekday.
+        var bounds = known
+        let firstDay = known[0].0, lastDay = known[known.count - 1].0
+        let span = CGFloat(lastDay - firstDay)
+        if firstDay > 1 {
+            let offset = -CGFloat(firstDay) / span
+            bounds.insert((0, first.offsetBy(dx: dx * offset, dy: dy * offset)), at: 0)
+        }
+        if lastDay < 7 {
+            let offset = CGFloat(8 - lastDay) / span
+            bounds.append((8, last.offsetBy(dx: dx * offset, dy: dy * offset)))
+        }
+        for (left, right) in zip(bounds, bounds.dropFirst()) where right.0 > left.0 + 1 {
             let distance = axis(right.1) - axis(left.1)
             let spacing = distance / CGFloat(right.0 - left.0)
             guard spacing > 0.045 else { continue }
@@ -251,6 +264,7 @@ enum TextExtractor {
                 let fraction = CGFloat(day - left.0) / CGFloat(right.0 - left.0)
                 let x = left.1.midX + (right.1.midX - left.1.midX) * fraction
                 let y = left.1.midY + (right.1.midY - left.1.midY) * fraction
+                guard (0...1).contains(x), (0...1).contains(y) else { continue }
                 let width = across ? min(spacing * 0.84, 0.13) : min(max(left.1.width, right.1.width) * 2.5, 0.13)
                 let height = across ? min(max(left.1.height, right.1.height) * 2.7, 0.10) : min(spacing * 0.84, 0.13)
                 let crop = CGRect(x: (x - width / 2) * w, y: (y - height / 2) * h,
@@ -265,6 +279,8 @@ enum TextExtractor {
                                      y: (crop.minY + actual.rect.minY * crop.height) / h,
                                      width: actual.rect.width * crop.width / w,
                                      height: actual.rect.height * crop.height / h)
+                let position = axis(actual.rect)
+                guard abs(position - (across ? x : y)) < spacing * 0.42 else { continue }
                 out.append(actual)
             }
         }
