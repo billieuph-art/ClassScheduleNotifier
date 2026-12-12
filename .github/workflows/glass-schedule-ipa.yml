@@ -1,170 +1,20 @@
-name: GlassSchedule IPA
-
+name: Weekly screenshot regression
 on:
   push:
-    branches: ['fix/classio-dense-ocr-27']
-    paths:
-      - "GlassSchedule/**"
-      - ".github/workflows/glass-schedule-ipa.yml"
-  workflow_dispatch:
-
+    branches: ['fix/classio-week-snapshot-29']
 permissions:
-  contents: write
-
+  contents: read
 jobs:
-  build-ipa:
+  snapshot:
     runs-on: macos-15
-    defaults:
-      run:
-        working-directory: GlassSchedule
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [macos, ios]
     steps:
       - uses: actions/checkout@v4
-
       - uses: maxim-lobanov/setup-xcode@v1
         with:
           xcode-version: "26.3"
-
-      - name: OCR cleanup / grid spatial / weeks / screenshot fixture regressions
-        working-directory: .
-        run: |
-          swift GlassSchedule/Tests/run_ocr_cleanup_tests.swift
-          swift GlassSchedule/Tests/run_grid_spatial_tests.swift
-          swift GlassSchedule/Tests/run_horizontal_grid_tests.swift
-          swift GlassSchedule/Tests/run_weeks_parser_tests.swift
-          swift GlassSchedule/Tests/run_bug_screenshot_fixtures.swift
-          swift GlassSchedule/Tests/run_chaoxing_atroom_tests.swift
-          swift GlassSchedule/Tests/run_chaoxing_week13_fixture.swift
-          swift GlassSchedule/Tests/run_sparse_grid_fusion_tests.swift
-          bash GlassSchedule/Tests/run_live_ocr_candidate_tests.sh
-
-      - name: Verify dense PNG screenshots with Vision
-        run: bash Tests/run_image_tests.sh
-
-      - name: Generate Xcode project
-        run: |
-          xcodebuild -version
-          brew install xcodegen
-          rm -f iOS/*.entitlements Widgets/*.entitlements
-          xcodegen generate
-
-      - name: Build unsigned app
-        run: |
-          xcodebuild -project GlassSchedule.xcodeproj -scheme GlassSchedule \
-            -configuration Release -destination 'generic/platform=iOS' \
-            -derivedDataPath build \
-            CURRENT_PROJECT_VERSION=28 CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
-            build > build.log 2>&1 || {
-              echo "===== COMPILER ERRORS ====="
-              grep -E "error:" build.log | sort -u | head -150
-              echo "===== LOG TAIL ====="
-              tail -60 build.log
-              exit 1
-            }
-          grep -E "warning:" build.log | sort -u | head -40 || true
-
-      - name: Package sideload IPAs (full + lite)
-        run: |
-          set -euo pipefail
-          SRC=build/Build/Products/Release-iphoneos/GlassSchedule.app
-          test -d "$SRC"
-
-          package_one() {
-            local label="$1"   # full | lite
-            local out_ipa="$2"
-            local include_plugins="$3"
-
-            rm -rf "_pkg_$label" "Payload" "$out_ipa"
-            mkdir -p "_pkg_$label"
-            ditto "$SRC" "_pkg_$label/GlassSchedule.app"
-            local APP="_pkg_$label/GlassSchedule.app"
-
-            rm -rf "$APP/Watch"
-            find "$APP" -name '*.entitlements' -delete || true
-            rm -f "$APP"/AppIcon*ipad* "$APP"/AppIcon*~ipad* || true
-            plutil -remove 'CFBundleIcons~ipad' "$APP/Info.plist" 2>/dev/null || true
-
-            if [ "$include_plugins" != "yes" ]; then
-              rm -rf "$APP/PlugIns"
-              # 对齐可安装的 v1.0.11：lite 去掉扩展，但保留 Live Activities Info 键
-              echo "Lite: removed PlugIns (Info.plist Live Activities keys kept like v1.0.11)"
-            fi
-
-            # Set executable permissions before signing; never mutate app bundle after sealing.
-            chmod +x "$APP/GlassSchedule"
-            if [ -d "$APP/PlugIns" ]; then
-              find "$APP/PlugIns" -type f -name 'GlassScheduleWidgets' -exec chmod +x {} +
-            fi
-
-            # 与可安装的 v1.0.7/1.0.11 一致：先扩展后主包 ad-hoc 签名（含 DER）
-            if [ -d "$APP/PlugIns" ]; then
-              for appex in "$APP"/PlugIns/*.appex; do
-                [ -d "$appex" ] || continue
-                codesign --force --sign - --timestamp=none --generate-entitlement-der "$appex"
-              done
-            fi
-            codesign --force --sign - --timestamp=none --generate-entitlement-der "$APP"
-            codesign --verify --deep --strict --verbose=2 "$APP"
-            codesign -dv --verbose=2 "$APP" || true
-
-            # Canonical IPA layout: Payload/GlassSchedule.app at archive root.
-            mkdir -p Payload
-            ditto "$APP" Payload/GlassSchedule.app
-            ICON_SIZE=$(stat -f%z "Payload/GlassSchedule.app/AppIcon60x60@2x.png")
-            CAR_SIZE=$(stat -f%z "Payload/GlassSchedule.app/Assets.car")
-            echo "AppIcon60x60@2x.png=$ICON_SIZE Assets.car=$CAR_SIZE"
-            if [ "$ICON_SIZE" -lt 12000 ]; then
-              echo "ERROR: AppIcon too small ($ICON_SIZE) — likely corrupt catalog"
-              exit 1
-            fi
-            if [ "$CAR_SIZE" -lt 200000 ] || [ "$CAR_SIZE" -gt 600000 ]; then
-              echo "ERROR: Assets.car out of installable range ($CAR_SIZE)"
-              exit 1
-            fi
-            # Use Apple's ZIP writer without resource-fork sidecars; verify CRC and root layout.
-            /usr/bin/ditto -c -k --norsrc --keepParent Payload "$out_ipa"
-            /usr/bin/unzip -t "$out_ipa"
-            ZIP_ROOTS=$(/usr/bin/unzip -Z1 "$out_ipa" | awk -F/ 'NF {print $1}' | sort -u)
-            [ "$ZIP_ROOTS" = "Payload" ] || { echo "ERROR: invalid IPA root: $ZIP_ROOTS"; exit 1; }
-            ls -lh "$out_ipa"
-
-            echo "---- $label summary ----"
-            plutil -p Payload/GlassSchedule.app/Info.plist | grep -E "CFBundleIdentifier|CFBundleDisplayName|MinimumOSVersion|CFBundleShortVersionString|UIBackgroundModes|NSSupportsLiveActivities" || true
-            if [ -d Payload/GlassSchedule.app/PlugIns ]; then
-              find Payload/GlassSchedule.app/PlugIns -name Info.plist -exec plutil -p {} \; | grep CFBundleIdentifier || true
-            else
-              echo "(no PlugIns)"
-            fi
-            codesign -d --verbose=4 Payload/GlassSchedule.app 2>&1 | head -20 || true
-            rm -rf Payload
-          }
-
-          package_one full GlassSchedule-sideload.ipa yes
-          package_one lite GlassSchedule-sideload-lite.ipa no
-
-      - name: Validate IPAs before publish
-        run: |
-          chmod +x Scripts/validate-sideload-ipa.sh
-          Scripts/validate-sideload-ipa.sh GlassSchedule-sideload.ipa
-          Scripts/validate-sideload-ipa.sh GlassSchedule-sideload-lite.ipa --lite
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: GlassSchedule-sideload-ipas
-          path: |
-            GlassSchedule/GlassSchedule-sideload.ipa
-            GlassSchedule/GlassSchedule-sideload-lite.ipa
-
-      - name: Publish release
-        if: ${{ github.ref == 'refs/heads/fix/classio-dense-ocr-27' }}
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: classio-1.0.25-28
-          name: Classio 1.0.25 (Build 28) 满课表识别修复
-          target_commitish: ${{ github.sha }}
-          prerelease: true
-          files: |
-            GlassSchedule/GlassSchedule-sideload.ipa
-            GlassSchedule/GlassSchedule-sideload-lite.ipa
-          body: |
-            修复竖排课名重复字丢失、星期首尾漏识别和教室标签混入课名。加入横向、纵向满课表和长课名换行的 PNG 导入回归测试。测试使用 macOS Vision 和应用解析器，未做 iPhone 真机验证。
-            完整版含小组件，Lite 不含扩展。均需重签，最低 iOS 26。卸载旧版前请备份课表。
+      - run: bash GlassSchedule/Tests/run_snapshot_tests.sh ${{ matrix.platform }}

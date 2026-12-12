@@ -1,0 +1,46 @@
+import Foundation
+#if canImport(UIKit)
+import UIKit
+#else
+import AppKit
+#endif
+
+/// A real, privacy-scrubbed weekly screenshot. Keep image decoding and OCR
+/// in the test so neither the week nor the rectangles are supplied as input.
+@main struct SnapshotTests {
+    static func main() async throws {
+        let png = try Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[1]))
+        #if canImport(UIKit)
+        let document = try await TextExtractor.extract(image: UIImage(data: png)!)
+        #else
+        let document = try await TextExtractor.extract(cgImage: NSBitmapImageRep(data: png)!.cgImage!)
+        #endif
+        let outcome = await ScheduleImporter.parse(document)
+        var drafts = outcome.drafts
+        for i in drafts.indices { drafts[i].applyImportSafety() }
+        let saved = drafts.filter { $0.isIncluded && $0.canCommit }.map { $0.makeCourse(major: "") }
+        let expected = [
+            "1/1-2 水利工程造价二@2313", "1/3-4 水利工程造价二@2313",
+            "2/1-2 水利工程造价二@1216", "2/3-4 水利工程造价二@1216",
+            "3/1-2 水利工程造价二@2209", "3/3-4 水利工程造价二@2209",
+            "5/3-4 水利造价软件应用@2212",
+        ]
+        let actual = saved.map { "\($0.weekday)/\($0.startPeriod)-\($0.endPeriod) \($0.name)@\($0.classroom)" }.sorted()
+        let slots = SharedSettings.periodSlots
+        let fieldsOK = saved.allSatisfy { course in
+            course.weeks == [13] && course.teacher.isEmpty &&
+            course.startMinutes == PeriodTable.slot(course.startPeriod, in: slots)?.startMinutes &&
+            course.endMinutes == PeriodTable.slot(course.endPeriod, in: slots)?.endMinutes
+        }
+        print("snapshot: detected week \(String(describing: outcome.detectedTeachingWeek)), cards \(document.printedCards.count), preview \(drafts.count), savable \(saved.count)")
+        print("result:", actual)
+        guard outcome.detectedTeachingWeek == 13, !outcome.hasUnlabeledGridCells,
+              drafts.count == 7, actual == expected, fieldsOK else {
+            print("observations:", TextExtractor.layoutDescription(document.items))
+            for card in document.printedCards { print("card", card.rect, card.lines) }
+            print("FAIL: week, card boundaries, fields or preview selection")
+            exit(1)
+        }
+        print("PASS weekly screenshot: seven separate blocks, correct rooms, no invented teachers, week 13 only")
+    }
+}
