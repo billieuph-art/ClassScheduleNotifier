@@ -169,6 +169,25 @@ enum LiveOCRCandidateTests {
         check(imported.contains { $0.name == "机械制造基础" && $0.weekday == 3 && $0.classroom == "教三楼501" },
               "production importer retains the third weekday's class")
 
+        var vertical = [
+            token("周一", 0.34, 0.06), token("周二", 0.72, 0.06),
+            token("08:00-09:40", 0.06, 0.30), token("10:00-11:40", 0.06, 0.74)
+        ]
+        for x in [0.34, 0.72] {
+            for y in [0.30, 0.74] {
+                for (index, glyph) in "建筑工程计量与计价".enumerated() {
+                    vertical.append(token(String(glyph), x, y - 0.16 + Double(index) * 0.03))
+                }
+                vertical += [token("任課教師：王芳", x, y + 0.11),
+                             token("地点：A101", x, y + 0.14), token("1-16周", x, y + 0.17)]
+            }
+        }
+        let upright = await ScheduleImporter.parse(ExtractedDocument(items: vertical))
+        check(upright.drafts.count == 4 && upright.drafts.allSatisfy {
+            $0.name == "建筑工程计量与计价" && $0.teacher == "王芳" &&
+            $0.classroom == "A101" && $0.weeks == Array(1...16)
+        }, "vertical characters preserve repeated glyphs, labeled fields and weeks")
+
         // Deliberately omit Tuesday and the middle period label while leaving
         // their fully recognized cells present. Only anchored intersections are safe.
         var partial = [

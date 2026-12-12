@@ -375,10 +375,24 @@ enum HorizontalGridParser {
 
     private static func parseCell(_ items: [TextItem], weekday: Int, column: Column,
                                   slots: [PeriodSlot]) -> CourseDraft? {
-        let lines = OCRCleanup.dedupeLines(items.sorted {
+        let ordered = items.sorted {
             if abs($0.rect.midY - $1.rect.midY) > 0.006 { return $0.rect.midY < $1.rect.midY }
             return $0.rect.minX < $1.rect.minX
-        }.map { $0.text.trimmingCharacters(in: .whitespacesAndNewlines) })
+        }.map { $0.text.trimmingCharacters(in: .whitespacesAndNewlines) }
+        // Different glyph positions may legitimately contain the same character
+        // (计量与计价). Assemble vertical runs before deduplicating full lines.
+        var assembled: [String] = []
+        var glyphs = ""
+        for line in ordered {
+            if line.range(of: #"^\p{Han}$"#, options: .regularExpression) != nil {
+                glyphs += line
+            } else {
+                if !glyphs.isEmpty { assembled.append(glyphs); glyphs = "" }
+                assembled.append(line)
+            }
+        }
+        if !glyphs.isEmpty { assembled.append(glyphs) }
+        let lines = OCRCleanup.dedupeLines(assembled)
         guard !lines.isEmpty else { return nil }
 
         var weeks: [Int] = []
