@@ -126,6 +126,15 @@ enum LiveOCRCandidateTests {
               "two adjacent identical Tuesday cards retain both exact time spans and wrapped room 1216")
         check(SharedSettings.semesterStart == beforeImport && printed.detectedTeachingWeek == 13,
               "importing a historical snapshot does not shift the existing semester")
+        let titleRead = ["水利工", "程造价", "二@121"]
+        let cropRead = ["水利工", "程造价", "_@121", "6"]
+        let repaired = OCRTextJoiner.recoverRoomSuffix(in: titleRead, readings: [titleRead, cropRead])
+        check(repaired == titleRead + ["6"] &&
+              OCRTextJoiner.recoverRoomSuffix(in: repaired, readings: [cropRead]) == repaired,
+              "combine title and room evidence within one card without doubling the last digit")
+        check(OCRTextJoiner.recoverRoomSuffix(in: titleRead, readings: [cropRead, ["@121", "8"]]) == titleRead &&
+              OCRTextJoiner.recoverRoomSuffix(in: titleRead, readings: [["@122", "6"]]) == titleRead,
+              "reject conflicting suffixes and different room prefixes")
         var clipped = printedCards
         clipped[2].lines = ["水利工", "程造价", "二@121|", "6"]
         clipped[3].lines = ["水利工", "程造价", "二@121"]

@@ -142,6 +142,9 @@ enum TextExtractor {
             guard titleLength >= 2, numberLength >= 3 else { return 0 }
             return titleLength * 3 + min(numberLength, 5) + min(lines.count, 5)
         }
+        func shortCode(_ candidate: [String]) -> Bool {
+            OCRTextJoiner.join(candidate).range(of: #"@[A-Za-z0-9-]{4,}"#, options: .regularExpression) == nil
+        }
         var cards: [PrintedCourseCard] = []
         for rect in rects {
             if Task.isCancelled { break }
@@ -155,30 +158,26 @@ enum TextExtractor {
             })]
             // White text on pastel cards can disappear from Vision. Read it
             // again as dark text on a padded white canvas, independent of color.
-            if let contrast = printedCardContrast(crop),
+            let enhanced = printedCardContrast(crop)
+            if let contrast = enhanced,
                let recognized = try? await recognize(magnifyHeader(contrast) ?? contrast, page: 0) {
                 candidates.append(lines(recognized))
             }
             // A marker ending in three digits can already score well even
             // when a wrapped last digit was missed. Compare the original
             // crop too; only this card may supply the extra digit.
-            let shortRoom = candidates.allSatisfy { candidate in
-                OCRTextJoiner.join(candidate).range(of: #"@[A-Za-z0-9-]{4,}"#, options: .regularExpression) == nil
-            }
+            let shortRoom = candidates.allSatisfy(shortCode)
             if shortRoom || (candidates.map(score).max() ?? 0) < 23 ||
                 candidates.contains(where: { $0.contains(where: { $0.hasPrefix("@") }) }),
                let recognized = try? await recognize(magnifyHeader(crop) ?? crop, page: 0) {
                 candidates.append(lines(recognized))
             }
-            if shortRoom, let contrast = printedCardContrast(crop),
-               candidates.allSatisfy({ OCRTextJoiner.join($0).range(of: #"@[A-Za-z0-9-]{4,}"#, options: .regularExpression) == nil }),
+            if shortRoom, let contrast = enhanced, candidates.allSatisfy(shortCode),
                let seen = try? await recognize(contrast, page: 0) {
                 candidates.append(lines(seen))
             }
             var selected = candidates.max { score($0) < score($1) } ?? []
-            #if SNAPSHOT_TEST
-            if shortRoom { print("card room rescan:", candidates) }
-            #endif
+            selected = OCRTextJoiner.recoverRoomSuffix(in: selected, readings: candidates)
             // Vision may read a wrapped line as "@220" in one pass and
             // "二@220" in another. Recover the actual missing glyph only
             // from this same card and the exact same printed room fragment.

@@ -22,6 +22,29 @@ enum OCRTextJoiner {
         return parts.joined()
     }
 
+    /// A full-frame pass can read the course title best, while a crop
+    /// reads the final digit but loses a title glyph. Only use a standalone
+    /// numeric continuation immediately after the identical room marker
+    /// in another reading of this same rectangle.
+    static func recoverRoomSuffix(in selected: [String], readings: [[String]]) -> [String] {
+        guard let last = selected.last, let at = last.lastIndex(of: "@") else { return selected }
+        let marker = String(last[at...])
+        guard marker.range(of: #"^@[A-Za-z0-9-]{1,3}$"#, options: .regularExpression) != nil else {
+            return selected
+        }
+        var tails = Set<String>()
+        for reading in readings {
+            for (line, next) in zip(reading, reading.dropFirst()) where line.hasSuffix(marker) {
+                let number = next.trimmingCharacters(in: .whitespaces)
+                if (1...3).contains(number.count), number.allSatisfy({ $0.isASCII && $0.isNumber }) {
+                    tails.insert(number)
+                }
+            }
+        }
+        guard tails.count == 1, let suffix = tails.first else { return selected }
+        return selected + [suffix]
+    }
+
     private static func shouldGlue(_ a: String, _ b: String) -> Bool {
         if b.isEmpty { return false }
         if a.hasSuffix("@") { return true }
