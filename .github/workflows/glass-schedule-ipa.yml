@@ -2,7 +2,7 @@ name: GlassSchedule IPA
 
 on:
   push:
-    branches: ['dot/review/release-923aa0f']
+    branches: ['fix/classio-dense-ocr-27']
     paths:
       - "GlassSchedule/**"
       - ".github/workflows/glass-schedule-ipa.yml"
@@ -37,6 +37,9 @@ jobs:
           swift GlassSchedule/Tests/run_sparse_grid_fusion_tests.swift
           bash GlassSchedule/Tests/run_live_ocr_candidate_tests.sh
 
+      - name: Verify dense PNG screenshots with Vision
+        run: bash Tests/run_image_tests.sh
+
       - name: Generate Xcode project
         run: |
           xcodebuild -version
@@ -49,7 +52,7 @@ jobs:
           xcodebuild -project GlassSchedule.xcodeproj -scheme GlassSchedule \
             -configuration Release -destination 'generic/platform=iOS' \
             -derivedDataPath build \
-            CURRENT_PROJECT_VERSION=26 CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            CURRENT_PROJECT_VERSION=27 CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
             build > build.log 2>&1 || {
               echo "===== COMPILER ERRORS ====="
               grep -E "error:" build.log | sort -u | head -150
@@ -152,21 +155,16 @@ jobs:
             GlassSchedule/GlassSchedule-sideload-lite.ipa
 
       - name: Publish release
-        if: ${{ github.ref == 'refs/heads/dot/review/release-923aa0f' }}
+        if: ${{ github.ref == 'refs/heads/fix/classio-dense-ocr-27' }}
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: classio-1.0.24-card-fix-923aa0f
-          name: Classio 1.0.24 (Build 26) 相邻课块识别修复
-          target_commitish: 923aa0faaa42273fc06b43d03af8b6788987e66e
+          tag_name: classio-1.0.25-27
+          name: Classio 1.0.25 (Build 27) 满课表识别修复
+          target_commitish: ${{ github.sha }}
           prerelease: true
           files: |
             GlassSchedule/GlassSchedule-sideload.ipa
             GlassSchedule/GlassSchedule-sideload-lite.ipa
           body: |
-            ## 课表识别修复
-            - 浅色背景上的白字单独增强识别；相邻同名课块按各自节次保留。
-            - 第 13 周截图只导入第 13 周的课程，不再修改学期起始日期。
-            - 不猜测截图没有显示的教师姓名；原图有教师标签时保留识别结果。
-            - 修复版在 iOS 模拟器复测 21 份样例，373 条预期记录全部匹配，零误报。其中第 13 周用的是复刻图，未验证原图或真机侧载。
-
-            完整版保留小组件扩展。Lite 不含扩展。均需重签，最低 iOS 26。旧版本有课表数据时，卸载前请备份。
+            加入横向、纵向满课表和长课名换行的 PNG 导入回归测试。测试使用 macOS Vision 和应用解析器，未做 iPhone 真机验证。
+            完整版含小组件，Lite 不含扩展。均需重签，最低 iOS 26。卸载旧版前请备份课表。

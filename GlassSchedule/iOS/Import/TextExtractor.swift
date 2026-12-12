@@ -1,7 +1,9 @@
 import Foundation
 import CoreImage
 import PDFKit
+#if canImport(UIKit)
 import UIKit
+#endif
 import UniformTypeIdentifiers
 import Vision
 
@@ -27,6 +29,7 @@ enum TextExtractor {
         UTType(filenameExtension: "ics") ?? .calendarEvent,
     ]
 
+    #if canImport(UIKit)
     static func extract(fileAt url: URL) async throws -> ExtractedDocument {
         let accessing = url.startAccessingSecurityScopedResource()
         defer { if accessing { url.stopAccessingSecurityScopedResource() } }
@@ -56,6 +59,11 @@ enum TextExtractor {
 
     static func extract(image: UIImage) async throws -> ExtractedDocument {
         guard let cgImage = image.normalizedCGImage() else { throw ImportError.unreadable }
+        return try await extract(cgImage: cgImage)
+    }
+    #endif
+
+    static func extract(cgImage: CGImage) async throws -> ExtractedDocument {
         var items = try await recognize(cgImage, page: 0)
         // On dense screenshots Vision can drop small text near an
         // edge. Retry overlapping strips and bring their positions back into
@@ -354,6 +362,7 @@ enum TextExtractor {
         return OCRCleanup.dedupeItems(output)
     }
 
+    #if canImport(UIKit)
     /// PDF 同时读取文字层，并把每页渲染成图片做 OCR 以保留表格布局（扫描版 PDF 也能识别）。
     private static func extractPDF(_ url: URL) async throws -> ExtractedDocument {
         guard let pdf = PDFDocument(url: url) else { throw ImportError.unreadable }
@@ -451,6 +460,8 @@ enum TextExtractor {
         return OCRCleanup.dedupeItems(native + extra)
     }
 
+    #endif
+
     static func recognize(_ cgImage: CGImage, page: Int) async throws -> [TextItem] {
         var request = RecognizeTextRequest()
         request.recognitionLevel = .accurate
@@ -493,6 +504,7 @@ enum TextExtractor {
     }
 }
 
+#if canImport(UIKit)
 extension UIImage {
     func normalizedCGImage() -> CGImage? {
         if imageOrientation == .up, let cg = cgImage { return cg }
@@ -500,3 +512,4 @@ extension UIImage {
         return renderer.image { _ in draw(in: CGRect(origin: .zero, size: size)) }.cgImage
     }
 }
+#endif

@@ -399,6 +399,20 @@ enum HorizontalGridParser {
             }
             guard !line.isEmpty, !isDayLabel(line) else { continue }
 
+            // A field label is metadata, even when Vision leaves it attached
+            // to a room code or splits it into a separate observation.
+            let roomValue = line.replacingOccurrences(
+                of: #"^(?:上课地点|上課地點|教室|地点|地點|课室|課室)\s*[:：]\s*"#,
+                with: "", options: .regularExpression)
+            if roomValue != line {
+                if classroom.isEmpty && !roomValue.isEmpty && splitInlineTeacher(roomValue) == nil
+                    && !roomValue.contains("周") {
+                    classroom = roomValue
+                    continue
+                }
+                line = roomValue
+                if line.isEmpty { continue }
+            }
             // OCR 有时把「教一楼 302」拆成两个独立文本框。
             if isBuildingOnly(line), lineIndex + 1 < lines.count, isRoomNumber(lines[lineIndex + 1]) {
                 if classroom.isEmpty { classroom = line + " " + lines[lineIndex + 1] }
@@ -519,7 +533,7 @@ enum HorizontalGridParser {
     }
 
     static func splitInlineTeacher(_ text: String) -> (course: String, teacher: String)? {
-        let pattern = #"^(.*?)(?:任课教师|授课教师|教师|老師|老师|授课)[:：]\s*(.+)$"#
+        let pattern = #"^(.*?)(?:任课教师|授课教师|任課教師|授課教師|教师|教師|老師|老师|授课)\s*[:：]\s*(.+)$"#
         guard let regex = try? NSRegularExpression(pattern: pattern),
               let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
               let courseRange = Range(match.range(at: 1), in: text),

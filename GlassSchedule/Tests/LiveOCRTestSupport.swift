@@ -3,9 +3,11 @@
 import Foundation
 import CoreGraphics
 
+#if !IMAGE_TEST
 enum TextExtractor {
     static func layoutDescription(_ items: [TextItem]) -> String { "" }
 }
+#endif
 enum AIScheduleExtractor {
     static let isAvailable = false
     static func extract(from input: String, slots: [PeriodSlot]) async throws -> [CourseDraft] { [] }
