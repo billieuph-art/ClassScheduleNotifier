@@ -94,7 +94,7 @@ struct ImportView: View {
 
                 GlassEffectContainer(spacing: 14) {
                     VStack(spacing: 14) {
-                        PhotosPicker(selection: $photoItem, matching: .images) {
+                        PhotosPicker(selection: $photoItem, matching: .images, preferredItemEncoding: .current) {
                             sourceRow("photo.on.rectangle.angled", "从截图导入", "教务系统、App 里的课表截图")
                         }
                         Button { showFileImporter = true } label: {
@@ -176,7 +176,7 @@ struct ImportView: View {
         List {
             Section {
                 if let outcome {
-                    Label("\(outcome.engine.label) · 识别到 \(drafts.count) 节课", systemImage: outcome.engine.symbol)
+                    Label("\(outcome.engine.label) · 识别到 \(drafts.count) 条课程", systemImage: outcome.engine.symbol)
                     if let week = outcome.detectedTeachingWeek {
                         Label("截图显示第 \(week) 周", systemImage: "calendar")
                             .foregroundStyle(.secondary)

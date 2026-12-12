@@ -1,5 +1,6 @@
 import Foundation
 import SwiftData
+import ImageIO
 #if canImport(UIKit)
 import UIKit
 #else
@@ -31,6 +32,33 @@ import AppKit
         }
         let recovered = await TextExtractor.readGrid(pixels, items: axes)
         try await verify(recovered, label: "first scan lost banner and card text")
+
+        // Simulate the partial full-frame result: the week banner and the
+        // lower Tuesday card are missing, while the other five morning
+        // bookings and the Friday booking are still present.
+        let partial = document.items.filter { item in
+            item.rect.midY > 0.17 &&
+                !CGRect(x: 0.21, y: 0.34, width: 0.125, height: 0.105)
+                    .contains(CGPoint(x: item.rect.midX, y: item.rect.midY))
+        }
+        let retry = await TextExtractor.readGrid(pixels, items: partial)
+        try await verify(retry, label: "missing week label and Tuesday periods 3–4")
+
+        // A shared photo may be downsampled and JPEG-compressed.
+        let source = CGImageSourceCreateWithData(png as CFData, nil)!
+        let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
+                                        kCGImageSourceThumbnailMaxPixelSize: 1792]
+        let thumb = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)!
+        let jpeg = NSMutableData()
+        let destination = CGImageDestinationCreateWithData(jpeg, "public.jpeg" as CFString, 1, nil)!
+        CGImageDestinationAddImage(destination, thumb, [kCGImageDestinationLossyCompressionQuality: 0.8] as CFDictionary)
+        guard CGImageDestinationFinalize(destination) else { exit(1) }
+        #if canImport(UIKit)
+        let scaled = try await TextExtractor.extract(image: UIImage(data: jpeg as Data)!)
+        #else
+        let scaled = try await TextExtractor.extract(cgImage: NSBitmapImageRep(data: jpeg as Data)!.cgImage!)
+        #endif
+        try await verify(scaled, label: "downsampled JPEG")
     }
 
     @MainActor static func verify(_ document: ExtractedDocument, label: String) async throws {
