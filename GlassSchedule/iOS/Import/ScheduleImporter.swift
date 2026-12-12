@@ -28,6 +28,26 @@ struct ImportOutcome {
     /// 截图顶栏识别到的教学周，如「第13周」→ 13；没有则为 nil。
     var detectedTeachingWeek: Int? = nil
     var hasUnlabeledGridCells: Bool = false
+    var requiresWeekChoice: Bool = false
+
+    // Drafts already carry the week applied by the importer. Do not treat
+    // that derived [week] as an independent per-course recurrence rule.
+    var initialWeekScope: ImportWeekScope {
+        if requiresWeekChoice { return .screenshotWeek }
+        if let week = detectedTeachingWeek, drafts.allSatisfy({ $0.weeks == [week] }) {
+            return .screenshotWeek
+        }
+        return ImportWeekScope.defaultScope(detectedWeek: detectedTeachingWeek,
+                                            hasPerCourseWeeks: drafts.contains { !$0.weeks.isEmpty })
+    }
+
+    var previewDrafts: [CourseDraft] {
+        drafts.map { value in
+            var draft = value
+            draft.applyImportSafety()
+            return draft
+        }.sorted { ($0.weekday, $0.startPeriod, $0.startMinutes) < ($1.weekday, $1.startPeriod, $1.startMinutes) }
+    }
 }
 
 enum ScheduleImporter {
@@ -72,10 +92,12 @@ enum ScheduleImporter {
         // must not move the user's semester, even before they tap Save.
         if let cards = GridHeuristicParser.parsePrintedCards(document.printedCards, items: document.items, slots: slots) {
             var checked = dedupe(cards.drafts.filter(isAcceptableDraft))
-            let scope = ImportWeekScope.defaultScope(detectedWeek: detectedWeek, hasPerCourseWeeks: checked.contains { !$0.weeks.isEmpty })
-            applyWeekScope(scope, detectedWeek: detectedWeek, to: &checked)
+            if detectedWeek != nil {
+                applyWeekScope(.screenshotWeek, detectedWeek: detectedWeek, to: &checked)
+            }
             return ImportOutcome(drafts: checked, engine: .rules, detectedTeachingWeek: detectedWeek,
-                                 hasUnlabeledGridCells: cards.hasUnlabeledCells)
+                                 hasUnlabeledGridCells: cards.hasUnlabeledCells || checked.count < cards.drafts.count,
+                                 requiresWeekChoice: detectedWeek == nil && checked.allSatisfy { $0.weeks.isEmpty })
         }
 
         if let grid = HorizontalGridParser.parseExplicitGrid(document.items, slots: slots) {
@@ -138,13 +160,17 @@ enum ScheduleImporter {
         let scope = ImportWeekScope.defaultScope(detectedWeek: detectedWeek,
                                                  hasPerCourseWeeks: scoped.contains { !$0.weeks.isEmpty })
         applyWeekScope(scope, detectedWeek: detectedWeek, to: &scoped)
-        return ImportOutcome(drafts: scoped, engine: engine, detectedTeachingWeek: detectedWeek)
+        let weeklyGrid = document.items.contains { $0.text.contains("@") || $0.text.contains("＠") } &&
+            document.items.contains { $0.text.contains("今天") || $0.text.contains("本周") }
+        return ImportOutcome(drafts: scoped, engine: engine, detectedTeachingWeek: detectedWeek,
+                             hasUnlabeledGridCells: document.printedCards.count > scoped.count,
+                             requiresWeekChoice: weeklyGrid && detectedWeek == nil && scoped.allSatisfy { $0.weeks.isEmpty })
     }
 
     /// 把周次范围写回草稿。
     static func applyWeekScope(_ scope: ImportWeekScope, detectedWeek: Int?, to drafts: inout [CourseDraft],
                                overwriteExplicit: Bool = false) {
-        if scope == .autoDetected { return }
+        if scope == .autoDetected || (scope == .screenshotWeek && detectedWeek == nil) { return }
         let weeks = scope.weeks(detectedWeek: detectedWeek)
         for index in drafts.indices {
             if !overwriteExplicit, !drafts[index].weeks.isEmpty { continue }

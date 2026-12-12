@@ -33,8 +33,7 @@ import AppKit
 
     static func verify(_ document: ExtractedDocument, label: String) async throws {
         let outcome = await ScheduleImporter.parse(document)
-        var drafts = outcome.drafts
-        for i in drafts.indices { drafts[i].applyImportSafety() }
+        let drafts = outcome.previewDrafts
         let saved = drafts.filter { $0.isIncluded && $0.canCommit }.map { $0.makeCourse(major: "") }
         let expected = [
             "1/1-2 水利工程造价二@2313", "1/3-4 水利工程造价二@2313",
@@ -51,7 +50,7 @@ import AppKit
         }
         print("snapshot \(label): detected week \(String(describing: outcome.detectedTeachingWeek)), cards \(document.printedCards.count), preview \(drafts.count), savable \(saved.count)")
         print("result:", actual)
-        guard outcome.detectedTeachingWeek == 13, !outcome.hasUnlabeledGridCells,
+        guard outcome.detectedTeachingWeek == 13, outcome.initialWeekScope == .screenshotWeek, !outcome.hasUnlabeledGridCells,
               drafts.count == 7, actual == expected, fieldsOK else {
             print("observations:", TextExtractor.layoutDescription(document.items))
             for card in document.printedCards { print("card", card.rect, card.lines) }

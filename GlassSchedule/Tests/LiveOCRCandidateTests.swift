@@ -134,7 +134,8 @@ enum LiveOCRCandidateTests {
 
         let noBanner = await ScheduleImporter.parse(ExtractedDocument(
             items: Array(printedTokens.dropFirst()), printedCards: printedCards))
-        check(noBanner.drafts.count == 7 && noBanner.detectedTeachingWeek == nil,
+        check(noBanner.drafts.count == 7 && noBanner.detectedTeachingWeek == nil &&
+              noBanner.requiresWeekChoice && noBanner.initialWeekScope == .screenshotWeek,
               "a lost banner cannot collapse separate printed cards or invent a week")
         var rawGrid = printedTokens.filter { !$0.text.contains("/") }
         rawGrid[1].text = "周一"

@@ -19,6 +19,9 @@ struct ImportView: View {
     @State private var major = SharedSettings.defaultMajor
     @State private var replaceExisting = false
     @State private var weekScope: ImportWeekScope = .everyWeek
+    @State private var manualWeek: Int?
+    private var selectedWeek: Int? { outcome?.detectedTeachingWeek ?? manualWeek }
+    private var needsWeek: Bool { weekScope == .screenshotWeek && selectedWeek == nil }
     @State private var showSaveReviewAlert = false
 
     var body: some View {
@@ -40,7 +43,7 @@ struct ImportView: View {
                 if outcome != nil {
                     ToolbarItem(placement: .confirmationAction) {
                         Button("保存", systemImage: "checkmark", role: .confirm) { requestSave() }
-                            .disabled(!drafts.contains { $0.isIncluded && $0.canCommit })
+                            .disabled(needsWeek || !drafts.contains { $0.isIncluded && $0.canCommit })
                     }
                 }
             }
@@ -105,6 +108,10 @@ struct ImportView: View {
                 .buttonStyle(.plain)
                 .disabled(isProcessing)
 
+                if let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String,
+                   let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String {
+                    Text("Classio \(version) · Build \(build)").font(.caption).foregroundStyle(.secondary)
+                }
                 Label(intelligenceCaption, systemImage: AIScheduleExtractor.isAvailable ? "apple.intelligence" : "text.viewfinder")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
@@ -175,23 +182,29 @@ struct ImportView: View {
                             .foregroundStyle(.secondary)
                     }
                 }
+                if !drafts.isEmpty && drafts.allSatisfy({ $0.teacher.isEmpty }) {
+                    Text("未识别到教师姓名，已留空。可以稍后补充。").font(.caption).foregroundStyle(.secondary)
+                }
                 TextField("专业（资料归档文件夹）", text: $major)
 
                 Picker("周次归属", selection: $weekScope) {
                     ForEach(ImportWeekScope.allCases) { scope in
-                        Text(scope.title(detectedWeek: outcome?.detectedTeachingWeek)).tag(scope)
+                        if scope != .autoDetected || outcome?.requiresWeekChoice != true {
+                            Text(scope == .screenshotWeek && outcome?.detectedTeachingWeek == nil
+                                 ? "指定一周" : scope.title(detectedWeek: selectedWeek)).tag(scope)
+                        }
                     }
                 }
-                .onChange(of: weekScope) { _, newValue in
-                    // 自动识别：不覆盖格子结果；手动选项：整表统一改写
-                    if let original = outcome?.drafts, newValue == .autoDetected {
-                        drafts = original.sorted { ($0.weekday, $0.startPeriod) < ($1.weekday, $1.startPeriod) }
-                    } else {
-                        ScheduleImporter.applyWeekScope(newValue,
-                                                        detectedWeek: outcome?.detectedTeachingWeek,
-                                                        to: &drafts,
-                                                        overwriteExplicit: true)
+                .onChange(of: weekScope) { _, _ in updateWeeks() }
+
+                if weekScope == .screenshotWeek && outcome?.detectedTeachingWeek == nil {
+                    Picker("教学周", selection: $manualWeek) {
+                        Text("请选择").tag(nil as Int?)
+                        ForEach(1...30, id: \.self) { week in
+                            Text("第 \(week) 周").tag(Optional(week))
+                        }
                     }
+                    .onChange(of: manualWeek) { _, _ in updateWeeks() }
                 }
 
                 Toggle("替换现有课表（\(existing.count) 门）", isOn: $replaceExisting)
@@ -216,7 +229,7 @@ struct ImportView: View {
                     Section(WeekdayName.full(day)) {
                         ForEach($drafts) { $draft in
                             if draft.weekday == day {
-                                DraftRow(draft: $draft)
+                                DraftRow(draft: $draft, needsWeek: needsWeek)
                                     .swipeActions {
                                         Button("删除", systemImage: "trash", role: .destructive) {
                                             let id = draft.id
@@ -255,7 +268,7 @@ struct ImportView: View {
         let missingRooms = included.filter { $0.classroom.isEmpty }.count
         let missingTeachers = included.filter { $0.teacher.isEmpty }.count
         if missingRooms > 0 { hints.append("有 \(missingRooms) 条课程未读到教室。") }
-        if missingTeachers > 0 { hints.append("有 \(missingTeachers) 条课程未读到教师姓名。原图未显示时请留空，或从课程详情手动补充。") }
+        if missingTeachers > 0 && missingTeachers < included.count { hints.append("有 \(missingTeachers) 条课程未读到教师姓名。原图未显示时请留空，或从课程详情手动补充。") }
         // 同学期同学段冲突仅提示，不自动删除（可能是单双周两套课）
         var seen: [String: Int] = [:]
         for d in included where d.hasClockTime {
@@ -269,8 +282,21 @@ struct ImportView: View {
         return hints
     }
 
+    private func updateWeeks() {
+        if weekScope == .autoDetected, let original = outcome?.drafts {
+            for i in drafts.indices {
+                if let match = original.first(where: { $0.id == drafts[i].id }) {
+                    drafts[i].weeks = match.weeks
+                }
+            }
+        } else {
+            ScheduleImporter.applyWeekScope(weekScope, detectedWeek: selectedWeek,
+                                            to: &drafts, overwriteExplicit: true)
+        }
+    }
+
     private var weekScopeFooter: String {
-        let week = outcome?.detectedTeachingWeek
+        let week = selectedWeek
         switch weekScope {
         case .autoDetected:
             return "默认保留截图里每门课自己的周次（含「单周」「双周」）。若识别有误，可改选手动选项整表覆盖，或点「修改」逐门调整。"
@@ -278,7 +304,7 @@ struct ImportView: View {
             if let week {
                 return "所有课只会写入第 \(week) 周。"
             }
-            return "未识别到截图周次时，请改选自动识别、单周、双周或每周。"
+            return "未读到教学周。请先选一周，或在“周次归属”中指定重复规则。"
         case .oddWeeks:
             return "把当前列表里全部课程改成单周（1、3、5…）。"
         case .evenWeeks:
@@ -300,12 +326,10 @@ struct ImportView: View {
                 if result.drafts.isEmpty {
                     errorMessage = "没有识别出可定位的课程。请保留星期和节次或时间表头，换一张清晰、完整的截图，或手动添加。"
                 } else {
-                    var prepared = result.drafts
-                    for i in prepared.indices { prepared[i].applyImportSafety() }
-                    drafts = prepared.sorted { ($0.weekday, $0.startPeriod) < ($1.weekday, $1.startPeriod) }
+                    manualWeek = nil
+                    drafts = result.previewDrafts
                     outcome = result
-                    weekScope = ImportWeekScope.defaultScope(detectedWeek: result.detectedTeachingWeek,
-                                                             hasPerCourseWeeks: result.drafts.contains { !$0.weeks.isEmpty })
+                    weekScope = result.initialWeekScope
                     // 已有课表时默认合并，避免冲掉另一半单/双周
                     replaceExisting = existing.isEmpty
                 }
@@ -371,6 +395,7 @@ struct ImportView: View {
 
 private struct DraftRow: View {
     @Binding var draft: CourseDraft
+    let needsWeek: Bool
     @State private var expanded = false
 
     var body: some View {
@@ -396,7 +421,7 @@ private struct DraftRow: View {
                     Text("\(draft.periodText) · \(draft.timeText) · \(draft.classroom.isEmpty ? "教室未知" : draft.classroom)"
                          + (draft.teacher.isEmpty ? "" : " · \(draft.teacher)"))
                         .font(.caption).foregroundStyle(.secondary)
-                    Text(WeeksParser.format(draft.weeks)).font(.caption2).foregroundStyle(.tertiary)
+                    Text(needsWeek ? "教学周待选" : WeeksParser.format(draft.weeks)).font(.caption2).foregroundStyle(.tertiary)
                 }
                 Spacer()
                 Button(expanded ? "完成" : "修改") { withAnimation { expanded.toggle() } }
