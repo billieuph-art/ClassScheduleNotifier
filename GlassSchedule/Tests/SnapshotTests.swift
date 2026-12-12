@@ -1,4 +1,5 @@
 import Foundation
+import SwiftData
 #if canImport(UIKit)
 import UIKit
 #else
@@ -9,6 +10,7 @@ import AppKit
 /// in the test so neither the week nor the rectangles are supplied as input.
 @main struct SnapshotTests {
     static func main() async throws {
+        print("Reading weekly screenshot"); fflush(stdout)
         let png = try Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[1]))
         #if canImport(UIKit)
         let document = try await TextExtractor.extract(image: UIImage(data: png)!)
@@ -31,10 +33,18 @@ import AppKit
         try await verify(recovered, label: "first scan lost banner and card text")
     }
 
-    static func verify(_ document: ExtractedDocument, label: String) async throws {
+    @MainActor static func verify(_ document: ExtractedDocument, label: String) async throws {
         let outcome = await ScheduleImporter.parse(document)
         let drafts = outcome.previewDrafts
-        let saved = drafts.filter { $0.isIncluded && $0.canCommit }.map { $0.makeCourse(major: "") }
+        let container = try ModelContainer(for: Course.self, StudyMaterial.self,
+                                           configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+        let writer = ModelContext(container)
+        for draft in drafts where draft.isIncluded && draft.canCommit {
+            writer.insert(draft.makeCourse(major: ""))
+        }
+        try writer.save()
+        let reader = ModelContext(container)
+        let saved = try reader.fetch(FetchDescriptor<Course>())
         let expected = [
             "1/1-2 水利工程造价二@2313", "1/3-4 水利工程造价二@2313",
             "2/1-2 水利工程造价二@1216", "2/3-4 水利工程造价二@1216",
@@ -42,13 +52,14 @@ import AppKit
             "5/3-4 水利造价软件应用@2212",
         ]
         let actual = saved.map { "\($0.weekday)/\($0.startPeriod)-\($0.endPeriod) \($0.name)@\($0.classroom)" }.sorted()
-        let slots = SharedSettings.periodSlots
         let fieldsOK = saved.allSatisfy { course in
-            course.weeks == [13] && course.teacher.isEmpty &&
-            course.startMinutes == PeriodTable.slot(course.startPeriod, in: slots)?.startMinutes &&
-            course.endMinutes == PeriodTable.slot(course.endPeriod, in: slots)?.endMinutes
+            let expectedTime = course.startPeriod == 1 ? (530, 620) : (630, 720)
+            return course.weeks == [13] && course.teacher.isEmpty &&
+                (course.startMinutes, course.endMinutes) == expectedTime &&
+                !course.snapshot.occurs(inWeek: 12) && course.snapshot.occurs(inWeek: 13) &&
+                !course.snapshot.occurs(inWeek: 14)
         }
-        print("snapshot \(label): detected week \(String(describing: outcome.detectedTeachingWeek)), cards \(document.printedCards.count), preview \(drafts.count), savable \(saved.count)")
+        print("snapshot \(label): detected week \(String(describing: outcome.detectedTeachingWeek)), cards \(document.printedCards.count), preview \(drafts.count), SwiftData records \(saved.count)")
         print("result:", actual)
         guard outcome.detectedTeachingWeek == 13, outcome.initialWeekScope == .screenshotWeek, !outcome.hasUnlabeledGridCells,
               drafts.count == 7, actual == expected, fieldsOK else {

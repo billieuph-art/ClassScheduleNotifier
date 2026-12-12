@@ -13,10 +13,16 @@ enum AIScheduleExtractor {
     static func extract(from input: String, slots: [PeriodSlot]) async throws -> [CourseDraft] { [] }
 }
 enum SharedSettings {
+    #if SNAPSHOT_TEST
+    static let periodSlots = PeriodTable.cascade(count: 14, firstStartMinutes: 530,
+                                                durationMinutes: 40, breakMinutes: 10)
+    #else
     static let periodSlots = PeriodTable.defaultSlots
+    #endif
     static let useAppleIntelligence = false
     static var semesterStart = Date.distantPast
 }
+#if !SNAPSHOT_TEST
 struct Course {
     var name: String
     var classroom: String
@@ -29,3 +35,4 @@ struct Course {
     var endMinutes: Int
     var weeks: [Int]
 }
+#endif
