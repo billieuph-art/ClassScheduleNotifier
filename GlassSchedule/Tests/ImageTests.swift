@@ -63,6 +63,70 @@ import AppKit
             }
             fflush(stdout)
         }
+        if !(try await weeklyCards()) { failures += 1 }
         if failures > 0 { exit(1) }
+    }
+
+    // Seven paired classes on every day exceed the historical 48-card limit.
+    static func weeklyCards() async throws -> Bool {
+        let width = 1320, height = 2450
+        let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height,
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: bitmap)!
+        NSColor.white.setFill()
+        NSRect(x: 0, y: 0, width: width, height: height).fill()
+        func draw(_ value: String, _ x: Int, _ y: Int, white: Bool = false) {
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: NSFont.systemFont(ofSize: 36, weight: .medium),
+                .foregroundColor: white ? NSColor.white : NSColor.black]
+            let size = value.size(withAttributes: attrs)
+            value.draw(at: NSPoint(x: CGFloat(x)-size.width/2, y: CGFloat(height-y)-size.height/2), withAttributes: attrs)
+        }
+        NSColor.systemBlue.setFill()
+        NSRect(x: 0, y: height-118, width: width, height: 118).fill()
+        draw("第9周 (本周)", 208, 64, white: true)
+        let names = ["工程项|目管理", "工程经|济学", "大学英|语", "建筑材|料", "高等数|学", "工程力|学", "大学物|理"]
+        var expected = Set<String>()
+        for p in 0..<14 { draw(String(p+1), 54, 230+p*155+77) }
+        for (d, label) in ["周一","周二","今天","周四","周五","周六","周日"].enumerated() {
+            let x = 112 + d * 170
+            draw(label, x+85, 169)
+            for i in 0..<7 {
+                let y = 230 + i * 310
+                let lines = names[(d+i)%7].components(separatedBy: "|")
+                let room = String((d+1)*1000+201+i)
+                let fill = NSColor(calibratedHue: CGFloat((d+i)%7)/7, saturation: 0.52, brightness: 0.87, alpha: 1)
+                fill.setFill()
+                NSRect(x: x+5, y: height-y-302, width: 160, height: 294).fill()
+                draw(lines[0], x+85, y+85, white: true)
+                draw(lines[1], x+85, y+155, white: true)
+                draw("@"+room, x+85, y+225, white: true)
+                expected.insert("\(d+1)/\(2*i+1)-\(2*i+2) \(lines.joined())@\(room)")
+            }
+        }
+        NSGraphicsContext.current = nil
+        let png = bitmap.representation(using: .png, properties: [:])!
+        if let dir = ProcessInfo.processInfo.environment["GRID_IMAGES"] {
+            try png.write(to: URL(fileURLWithPath: dir).appendingPathComponent("weekly.png"))
+        }
+        let document = try await TextExtractor.extract(cgImage: NSBitmapImageRep(data: png)!.cgImage!)
+        let result = await ScheduleImporter.parse(document)
+        let drafts = result.previewDrafts
+        let actual = drafts.map { "\($0.weekday)/\($0.startPeriod)-\($0.endPeriod) \($0.name)@\($0.classroom)" }
+        let missing = expected.subtracting(actual)
+        print("weekly cards: \(49-missing.count)/49, detected \(result.printedCardCount), returned \(actual.count)")
+        guard result.printedCardCount == 49, actual.count == 49, missing.isEmpty,
+              !result.hasUnlabeledGridCells, result.initialWeekScope == .screenshotWeek,
+              drafts.allSatisfy({ draft in
+                  draft.isIncluded && draft.canCommit && draft.weeks == [9] && draft.teacher.isEmpty &&
+                  draft.startMinutes == PeriodTable.slot(draft.startPeriod, in: PeriodTable.defaultSlots)?.startMinutes &&
+                  draft.endMinutes == PeriodTable.slot(draft.endPeriod, in: PeriodTable.defaultSlots)?.endMinutes
+              }) else {
+            print("missing", missing.sorted().prefix(12), "extra", Set(actual).subtracting(expected).sorted().prefix(12))
+            for card in document.printedCards { print("card", card.rect, card.lines) }
+            return false
+        }
+        return true
     }
 }

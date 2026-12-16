@@ -30,8 +30,26 @@ import AppKit
             ($0.rect.midY > 0.17 && $0.rect.midY < 0.225) ||
                 ($0.rect.midY > 0.225 && $0.rect.midX < 0.08)
         }
-        let recovered = await TextExtractor.readGrid(pixels, items: axes)
-        try await verify(recovered, label: "first scan lost banner and card text")
+        let missingFirst = axes.filter { !($0.rect.midX < 0.08 && $0.text == "1") }
+        let recovered = await TextExtractor.readGrid(pixels, items: missingFirst)
+        try await verify(recovered, label: "first scan lost period 1, banner and card text")
+
+        let noThird = document.items.filter { !($0.rect.midX < 0.08 && $0.text == "3") }
+        var middle = document
+        middle.items = await TextExtractor.recoverPeriodLabels(pixels, items: noThird, headerY: 0.19,
+                                                               cards: document.printedCards)
+        try await verify(middle, label: "missing period 3")
+        let blank = CGContext(data: nil, width: pixels.width, height: pixels.height, bitsPerComponent: 8,
+                              bytesPerRow: 0, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0)!
+        blank.setFillColor(gray: 1, alpha: 1)
+        blank.fill(CGRect(x: 0, y: 0, width: pixels.width, height: pixels.height))
+        let unchanged = await TextExtractor.recoverPeriodLabels(blank.makeImage()!, items: noThird, headerY: 0.19,
+                                                               cards: document.printedCards)
+        guard unchanged == noThird else {
+            print("FAIL: a blank gutter created a period label")
+            exit(1)
+        }
+        print("PASS no period label inferred from an empty crop")
 
         // Simulate the partial full-frame result: the week banner and the
         // lower Tuesday card are missing, while the other five morning
@@ -46,8 +64,14 @@ import AppKit
 
         // A shared photo may be downsampled and JPEG-compressed.
         let source = CGImageSourceCreateWithData(png as CFData, nil)!
+        for maxSize in [1792, 1280] {
+            try await verifyCompressed(source, maxSize: maxSize)
+        }
+    }
+
+    private static func verifyCompressed(_ source: CGImageSource, maxSize: Int) async throws {
         let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
-                                        kCGImageSourceThumbnailMaxPixelSize: 1792]
+                                        kCGImageSourceThumbnailMaxPixelSize: maxSize]
         let thumb = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)!
         let jpeg = NSMutableData()
         let destination = CGImageDestinationCreateWithData(jpeg, "public.jpeg" as CFString, 1, nil)!
@@ -58,7 +82,7 @@ import AppKit
         #else
         let scaled = try await TextExtractor.extract(cgImage: NSBitmapImageRep(data: jpeg as Data)!.cgImage!)
         #endif
-        try await verify(scaled, label: "downsampled JPEG")
+        try await verify(scaled, label: "downsampled JPEG \(maxSize)px")
     }
 
     @MainActor static func verify(_ document: ExtractedDocument, label: String) async throws {
@@ -90,12 +114,13 @@ import AppKit
         print("snapshot \(label): detected week \(String(describing: outcome.detectedTeachingWeek)), cards \(document.printedCards.count), preview \(drafts.count), SwiftData records \(saved.count)")
         print("result:", actual)
         guard outcome.detectedTeachingWeek == 13, outcome.initialWeekScope == .screenshotWeek, !outcome.hasUnlabeledGridCells,
-              drafts.count == 7, actual == expected, fieldsOK else {
+              outcome.printedCardCount == 7, drafts.count == 7, actual == expected, fieldsOK else {
             print("observations:", TextExtractor.layoutDescription(document.items))
             for card in document.printedCards { print("card", card.rect, card.lines) }
             print("FAIL: week, card boundaries, fields or preview selection")
             exit(1)
         }
         print("PASS weekly screenshot: seven separate blocks, correct rooms, no invented teachers, week 13 only")
+        fflush(stdout)
     }
 }

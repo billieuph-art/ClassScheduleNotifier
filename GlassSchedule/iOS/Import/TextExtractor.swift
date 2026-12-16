@@ -111,7 +111,7 @@ enum TextExtractor {
                                           width: 0.11 * w, height: half * 2 * h).integral
                         guard let crop = cgImage.cropping(to: rect),
                               let found = try? await recognize(scale == 0.48 ? crop : magnifyHeader(crop) ?? crop,
-                                                               page: 0, roomCodesOnly: scale == 0.60)
+                                                               page: 0, codesOnly: scale == 0.60)
                         else { continue }
                         let text = found.sorted { $0.rect.minX < $1.rect.minX }.map(\.text).joined()
                         if let range = text.range(of: #"(?<![A-Za-z0-9])[A-Za-z]-?\d{3,5}$"#, options: .regularExpression) {
@@ -140,13 +140,14 @@ enum TextExtractor {
         }
         guard headings.count >= 3 else { return plain }
         let headerY = headings.map(\.rect.midY).sorted()[headings.count / 2]
-        let rects = saturatedCardRects(image).filter { $0.minY > headerY }
+        let rects = saturatedCardRects(image, below: headerY)
         guard rects.count >= 2 else { return plain }
         let cards = await recognizePrintedCards(image, items: items, rects: rects)
         guard cards.contains(where: { $0.lines.contains { $0.contains("@") || $0.contains("＠") } }) else {
             return plain
         }
-        var document = ExtractedDocument(items: items, printedCards: cards)
+        let labeled = await recoverPeriodLabels(image, items: items, headerY: headerY, cards: cards)
+        var document = ExtractedDocument(items: labeled, printedCards: cards)
         let heading = items.filter { $0.rect.midY < headerY }
         document.snapshotWeek = TeachingWeekDetector.currentWeek(in: LayoutRows.group(heading)
             .map { $0.map(\.text).joined(separator: " ") }.joined(separator: "\n"))
@@ -154,6 +155,58 @@ enum TextExtractor {
             document.snapshotWeek = await readWeekBanner(image, above: headerY)
         }
         return document
+    }
+
+    /// Vision sometimes drops a small digit, particularly the first "1".
+    /// Use measured spacing only to locate a crop. A label must be read
+    /// from the pixels before it can assign a period to a course.
+    static func recoverPeriodLabels(_ image: CGImage, items: [TextItem], headerY: CGFloat,
+                                    cards: [PrintedCourseCard]) async -> [TextItem] {
+        guard let left = cards.map(\.rect.minX).min(), left > 0.02 else { return items }
+        let limit = min(left, 0.16)
+        let anchors = items.compactMap { item -> (period: Int, x: CGFloat, y: CGFloat)? in
+            guard item.rect.midX < limit, item.rect.midY > headerY,
+                  let number = Int(item.text.trimmingCharacters(in: .whitespacesAndNewlines)),
+                  (1...20).contains(number) else { return nil }
+            return (number, item.rect.midX, item.rect.midY)
+        }.sorted { $0.y < $1.y }
+        guard anchors.count >= 3 else { return items }
+        var steps: [CGFloat] = []
+        for (a, b) in zip(anchors, anchors.dropFirst()) {
+            guard b.period > a.period else { return items }
+            steps.append((b.y - a.y) / CGFloat(b.period - a.period))
+        }
+        let pitch = steps.sorted()[steps.count / 2]
+        guard pitch > 0.018, steps.allSatisfy({ abs($0 - pitch) < pitch * 0.20 }) else { return items }
+
+        let x = anchors.map(\.x).sorted()[anchors.count / 2]
+        let radius = min(x, limit - x) * 0.90
+        let w = CGFloat(image.width), h = CGFloat(image.height)
+        guard radius * w >= 5 else { return items }
+        var recovered = items
+        for period in 1...20 where !anchors.contains(where: { $0.period == period }) {
+            if Task.isCancelled { break }
+            guard let near = anchors.min(by: { abs($0.period - period) < abs($1.period - period) }),
+                  abs(near.period - period) <= 2 else { continue }
+            let y = near.y + CGFloat(period - near.period) * pitch
+            guard y > headerY, cards.contains(where: { $0.rect.minY < y && y < $0.rect.maxY }) else { continue }
+            let frame = CGRect(x: (x - radius) * w, y: (y - 0.45 * pitch) * h,
+                               width: 2 * radius * w, height: 0.90 * pitch * h).integral
+                .intersection(CGRect(x: 0, y: 0, width: w, height: h))
+            guard !frame.isNull, let tile = image.cropping(to: frame) else { continue }
+            for input in [tile, magnifyHeader(tile)].compactMap({ $0 }) {
+                guard let seen = try? await recognize(input, page: 0, codesOnly: true),
+                      var label = seen.first(where: { $0.text == String(period) }) else { continue }
+                label.rect = CGRect(x: (frame.minX + label.rect.minX * frame.width) / w,
+                                    y: (frame.minY + label.rect.minY * frame.height) / h,
+                                    width: label.rect.width * frame.width / w,
+                                    height: label.rect.height * frame.height / h)
+                guard abs(label.rect.midY - y) < pitch * 0.2 else { continue }
+                recovered.append(label)
+                break
+            }
+        }
+        return recovered
     }
 
     /// Only a printed, numbered week can set the scope. Do not use the
@@ -288,7 +341,7 @@ enum TextExtractor {
     /// Detect filled cards without depending on a particular school palette.
     /// Geometry is only used later if labeled weekday/period axes independently
     /// validate the bounds, and the crop contains actual course-room text.
-    private static func saturatedCardRects(_ image: CGImage) -> [CGRect] {
+    private static func saturatedCardRects(_ image: CGImage, below headerY: CGFloat) -> [CGRect] {
         let w = min(360, image.width), h = Int(Double(image.height) * Double(w) / Double(image.width))
         guard h > 0, h <= 1080,
               let context = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8,
@@ -319,10 +372,10 @@ enum TextExtractor {
             }
             let dx = x1 - x0 + 1, dy = y1 - y0 + 1
             let rw = CGFloat(dx) / CGFloat(w), rh = CGFloat(dy) / CGFloat(h)
-            guard (0.065...0.23).contains(rw), (0.022...0.45).contains(rh),
+            guard CGFloat(y0) / CGFloat(h) > headerY, (0.065...0.23).contains(rw), (0.022...0.45).contains(rh),
                   todo.count * 100 >= dx * dy * 70 else { continue }
             result.append(CGRect(x: CGFloat(x0)/CGFloat(w), y: CGFloat(y0)/CGFloat(h), width: rw, height: rh))
-            if result.count > 48 { return [] }
+            if result.count > GridHeuristicParser.maximumPrintedCards { return [] }
         }
         return result
     }
@@ -582,11 +635,11 @@ enum TextExtractor {
 
     #endif
 
-    static func recognize(_ cgImage: CGImage, page: Int, roomCodesOnly: Bool = false) async throws -> [TextItem] {
+    static func recognize(_ cgImage: CGImage, page: Int, codesOnly: Bool = false) async throws -> [TextItem] {
         var request = RecognizeTextRequest()
         request.recognitionLevel = .accurate
-        request.usesLanguageCorrection = !roomCodesOnly
-        request.recognitionLanguages = roomCodesOnly ? [Locale.Language(identifier: "en-US")] : [Locale.Language(identifier: "zh-Hans"), Locale.Language(identifier: "en-US")]
+        request.usesLanguageCorrection = !codesOnly
+        request.recognitionLanguages = codesOnly ? [Locale.Language(identifier: "en-US")] : [Locale.Language(identifier: "zh-Hans"), Locale.Language(identifier: "en-US")]
         let observations = try await request.perform(on: cgImage)
         let raw: [TextItem] = observations.compactMap { observation in
             guard let candidate = observation.topCandidates(1).first else { return nil }

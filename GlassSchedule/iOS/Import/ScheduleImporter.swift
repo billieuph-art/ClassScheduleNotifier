@@ -29,6 +29,7 @@ struct ImportOutcome {
     var detectedTeachingWeek: Int? = nil
     var hasUnlabeledGridCells: Bool = false
     var requiresWeekChoice: Bool = false
+    var printedCardCount: Int = 0
 
     // Drafts already carry the week applied by the importer. Do not treat
     // that derived [week] as an independent per-course recurrence rule.
@@ -88,6 +89,17 @@ enum ScheduleImporter {
         let aiInput = [layout, document.items.isEmpty ? document.plainText : ""].filter { !$0.isEmpty }.joined(separator: "\n")
 
         let detectedWeek = document.snapshotWeek ?? TeachingWeekDetector.currentWeek(in: plain)
+        // A fallback parser must retain the same missing-cell and week checks.
+        let cardCount = document.printedCards.count
+        let weeklyGrid = cardCount > 0 ||
+            (document.items.contains { $0.text.contains("@") || $0.text.contains("＠") } &&
+             document.items.contains { $0.text.contains("今天") || $0.text.contains("本周") })
+        func outcome(_ drafts: [CourseDraft], engine: ParseEngine, skipped: Bool = false) -> ImportOutcome {
+            ImportOutcome(drafts: drafts, engine: engine, detectedTeachingWeek: detectedWeek,
+                          hasUnlabeledGridCells: skipped || cardCount > drafts.count,
+                          requiresWeekChoice: weeklyGrid && detectedWeek == nil && drafts.allSatisfy { $0.weeks.isEmpty },
+                          printedCardCount: cardCount)
+        }
         // A stored screenshot may be from another teaching week. Reading it
         // must not move the user's semester, even before they tap Save.
         if let cards = GridHeuristicParser.parsePrintedCards(document.printedCards, items: document.items, slots: slots) {
@@ -95,9 +107,8 @@ enum ScheduleImporter {
             if detectedWeek != nil {
                 applyWeekScope(.screenshotWeek, detectedWeek: detectedWeek, to: &checked)
             }
-            return ImportOutcome(drafts: checked, engine: .rules, detectedTeachingWeek: detectedWeek,
-                                 hasUnlabeledGridCells: cards.hasUnlabeledCells || checked.count < cards.drafts.count,
-                                 requiresWeekChoice: detectedWeek == nil && checked.allSatisfy { $0.weeks.isEmpty })
+            return outcome(checked, engine: .rules,
+                           skipped: cards.hasUnlabeledCells || checked.count < cards.drafts.count)
         }
 
         if let grid = HorizontalGridParser.parseExplicitGrid(document.items, slots: slots) {
@@ -106,8 +117,7 @@ enum ScheduleImporter {
                 checked = standardizeIsolatedTeacherVariants(checked, items: document.items)
                 let scope = ImportWeekScope.defaultScope(detectedWeek: detectedWeek, hasPerCourseWeeks: checked.contains { !$0.weeks.isEmpty })
                 applyWeekScope(scope, detectedWeek: detectedWeek, to: &checked)
-                return ImportOutcome(drafts: checked, engine: .rules, detectedTeachingWeek: detectedWeek,
-                                     hasUnlabeledGridCells: grid.hasUnlabeledCells)
+                return outcome(checked, engine: .rules, skipped: grid.hasUnlabeledCells)
             }
         }
         let ruleDrafts = ruleBasedDrafts(items: document.items, plain: plain, slots: slots)
@@ -160,11 +170,7 @@ enum ScheduleImporter {
         let scope = ImportWeekScope.defaultScope(detectedWeek: detectedWeek,
                                                  hasPerCourseWeeks: scoped.contains { !$0.weeks.isEmpty })
         applyWeekScope(scope, detectedWeek: detectedWeek, to: &scoped)
-        let weeklyGrid = document.items.contains { $0.text.contains("@") || $0.text.contains("＠") } &&
-            document.items.contains { $0.text.contains("今天") || $0.text.contains("本周") }
-        return ImportOutcome(drafts: scoped, engine: engine, detectedTeachingWeek: detectedWeek,
-                             hasUnlabeledGridCells: document.printedCards.count > scoped.count,
-                             requiresWeekChoice: weeklyGrid && detectedWeek == nil && scoped.allSatisfy { $0.weeks.isEmpty })
+        return outcome(scoped, engine: engine)
     }
 
     /// 把周次范围写回草稿。

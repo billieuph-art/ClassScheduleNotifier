@@ -51,7 +51,9 @@ struct ImportView: View {
                 Button("继续保存", role: .destructive) { save() }
                 Button("回去检查", role: .cancel) {}
             } message: {
-                Text("勾选的课程里仍有「待确认」项（字段不全或课名可疑）。未点保存前不会写入课表；建议先修改或取消勾选。")
+                Text(outcome?.hasUnlabeledGridCells == true
+                     ? "部分课格未能定位。只会保存已勾选且时间完整的课程，请先核对课表。"
+                     : "勾选的课程里仍有「待确认」项（字段不全或课名可疑）。未点保存前不会写入课表；建议先修改或取消勾选。")
             }
             .fileImporter(isPresented: $showFileImporter, allowedContentTypes: TextExtractor.supportedTypes) { result in
                 if case .success(let url) = result {
@@ -108,16 +110,20 @@ struct ImportView: View {
                 .buttonStyle(.plain)
                 .disabled(isProcessing)
 
-                if let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String,
-                   let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String {
-                    Text("Classio \(version) · Build \(build)").font(.caption).foregroundStyle(.secondary)
-                }
+                versionLabel
                 Label(intelligenceCaption, systemImage: AIScheduleExtractor.isAvailable ? "apple.intelligence" : "text.viewfinder")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .padding(.top, 6)
             }
             .padding()
+        }
+    }
+
+    @ViewBuilder private var versionLabel: some View {
+        if let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String,
+           let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String {
+            Text("Classio \(version) · Build \(build)").font(.caption).foregroundStyle(.secondary)
         }
     }
 
@@ -177,6 +183,11 @@ struct ImportView: View {
             Section {
                 if let outcome {
                     Label("\(outcome.engine.label) · 识别到 \(drafts.count) 条课程", systemImage: outcome.engine.symbol)
+                    if outcome.printedCardCount > 0 {
+                        Label("原图检测到 \(outcome.printedCardCount) 个课块 · 已勾选 \(drafts.filter { $0.isIncluded }.count) 条",
+                              systemImage: "square.grid.3x3")
+                            .font(.subheadline)
+                    }
                     if let week = outcome.detectedTeachingWeek {
                         Label("截图显示第 \(week) 周", systemImage: "calendar")
                             .foregroundStyle(.secondary)
@@ -209,7 +220,10 @@ struct ImportView: View {
 
                 Toggle("替换现有课表（\(existing.count) 门）", isOn: $replaceExisting)
             } footer: {
-                Text(weekScopeFooter)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(weekScopeFooter)
+                    versionLabel
+                }
             }
 
             if !reviewHints.isEmpty {
@@ -342,7 +356,7 @@ struct ImportView: View {
     private func requestSave() {
         let included = drafts.filter { $0.isIncluded }
         let incomplete = included.filter { !$0.canCommit || $0.needsReview }
-        if !incomplete.isEmpty {
+        if !incomplete.isEmpty || outcome?.hasUnlabeledGridCells == true {
             showSaveReviewAlert = true
         } else {
             save()

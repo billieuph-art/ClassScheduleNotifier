@@ -397,11 +397,15 @@ private struct CellFields {
 
 /// 适用于“表头是星期、左侧是节次”的网格课程表截图（含超星「今天/周二 + 课程@教室」）。
 enum GridHeuristicParser {
+    // Seven days, up to twenty labeled periods each. Paired lessons
+    // already need 49 cards on a full 14-period weekly schedule.
+    static let maximumPrintedCards = 7 * 20
+
     /// Color cards provide hard boundaries; text baselines alone cannot
     /// tell whether two identical, adjacent cards are one booking.
     static func parsePrintedCards(_ cards: [PrintedCourseCard], items: [TextItem], slots: [PeriodSlot])
         -> HorizontalGridParser.ExplicitGridScan? {
-        guard (2...48).contains(cards.count) else { return nil }
+        guard (2...maximumPrintedCards).contains(cards.count) else { return nil }
         let clean = OCRCleanup.dedupeItems(items)
         let topItems = clean.filter { $0.rect.midY < 0.28 }
         var columns: [Int: Column] = [:]

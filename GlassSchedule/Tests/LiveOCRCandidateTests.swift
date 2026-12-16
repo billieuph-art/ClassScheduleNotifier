@@ -152,6 +152,12 @@ enum LiveOCRCandidateTests {
         check(noBanner.drafts.count == 7 && noBanner.detectedTeachingWeek == nil &&
               noBanner.requiresWeekChoice && noBanner.initialWeekScope == .screenshotWeek,
               "a lost banner cannot collapse separate printed cards or invent a week")
+        let noFirst = printedTokens.filter { $0.text != "1" }
+        let incomplete = await ScheduleImporter.parse(ExtractedDocument(items: noFirst, printedCards: printedCards))
+        check(incomplete.printedCardCount == 7 && incomplete.drafts.count == 4 &&
+              incomplete.hasUnlabeledGridCells && incomplete.drafts.allSatisfy {
+                  $0.startPeriod == 3 && $0.endPeriod == 4 && $0.weeks == [13]
+              }, "flag an incomplete preview if period 1 cannot be read from pixels")
         var rawGrid = printedTokens.filter { !$0.text.contains("/") }
         rawGrid[1].text = "周一"
         for card in printedCards {
@@ -203,6 +209,12 @@ enum LiveOCRCandidateTests {
             && $0.classroom == "教二楼405" }, "production importer retains the second weekday's class")
         check(imported.contains { $0.name == "机械制造基础" && $0.weekday == 3 && $0.classroom == "教三楼501" },
               "production importer retains the third weekday's class")
+
+        let fallbackCards = await ScheduleImporter.parse(ExtractedDocument(items: items, printedCards: printedCards))
+        check(fallbackCards.printedCardCount == 7 && fallbackCards.drafts.count == 3 &&
+              fallbackCards.hasUnlabeledGridCells && fallbackCards.requiresWeekChoice &&
+              fallbackCards.initialWeekScope == .screenshotWeek,
+              "fallback cannot silently save a partial grid for every week")
 
         var vertical = [
             token("周一", 0.34, 0.06), token("周二", 0.72, 0.06),

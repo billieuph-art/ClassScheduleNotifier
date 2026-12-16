@@ -2,7 +2,7 @@ name: GlassSchedule IPA
 
 on:
   push:
-    branches: ['fix/classio-dense-grid-30']
+    branches: ['fix/classio-weekly-grid-31']
     paths:
       - "GlassSchedule/**"
       - ".github/workflows/glass-schedule-ipa.yml"
@@ -75,7 +75,7 @@ jobs:
           xcodebuild -project GlassSchedule.xcodeproj -scheme GlassSchedule \
             -configuration Release -destination 'generic/platform=iOS' \
             -derivedDataPath build \
-            CURRENT_PROJECT_VERSION=30 CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            CURRENT_PROJECT_VERSION=31 CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
             build > build.log 2>&1 || {
               echo "===== COMPILER ERRORS ====="
               grep -E "error:" build.log | sort -u | head -150
@@ -113,8 +113,8 @@ jobs:
             fi
 
             # Set executable permissions before signing; never mutate app bundle after sealing.
-            test "$(plutil -extract CFBundleVersion raw "$APP/Info.plist")" = "30"
-            test "$(plutil -extract CFBundleShortVersionString raw "$APP/Info.plist")" = "1.0.27"
+            test "$(plutil -extract CFBundleVersion raw "$APP/Info.plist")" = "31"
+            test "$(plutil -extract CFBundleShortVersionString raw "$APP/Info.plist")" = "1.0.28"
             chmod +x "$APP/GlassSchedule"
             if [ -d "$APP/PlugIns" ]; then
               find "$APP/PlugIns" -type f -name 'GlassScheduleWidgets' -exec chmod +x {} +
@@ -180,7 +180,7 @@ jobs:
             GlassSchedule/GlassSchedule-sideload-lite.ipa
 
   publish:
-    if: ${{ github.ref == 'refs/heads/fix/classio-dense-grid-30' }}
+    if: ${{ github.ref == 'refs/heads/fix/classio-weekly-grid-31' }}
     needs: [snapshot, build-ipa]
     runs-on: ubuntu-latest
     permissions:
@@ -193,8 +193,8 @@ jobs:
       - name: Publish weekly screenshot fix
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: classio-1.0.27-30
-          name: Classio 1.0.27 (Build 30) 横竖排满课表识别修复
+          tag_name: classio-1.0.28-31
+          name: Classio 1.0.28 (Build 31) 单周截图漏课修复
           target_commitish: ${{ github.sha }}
           overwrite_files: false
           prerelease: true
@@ -203,8 +203,9 @@ jobs:
             GlassSchedule/GlassSchedule-sideload.ipa
             GlassSchedule/GlassSchedule-sideload-lite.ipa
           body: |
-            - 修复密集横排课表中换行课名和教师漏识别的问题。
-            - 补读图片中遗漏的 @ 教室号，避免把分隔符当成课程名。
-            - 加入八种横竖满课图的逐字段回归测试，覆盖 392 个课格。
+            - 修复手机截图漏读节次导致整行课程丢失的问题。只采用局部重读确认的数字。
+            - 修复彩色满课表有 49 个课块时出现跨列拼接的问题，保留相邻的同名课程。
+            - 确认页显示检测到的课块数、勾选数和版本。部分课格无法定位时，保存前再次提醒。
+            - 单周课表未读到周次时，请先选择教学周或明确指定重复规则。
 
             需 iOS 26 或更新版本，侧载前需重签。完整版保留小组件，Lite 移除扩展。
