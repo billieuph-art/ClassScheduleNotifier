@@ -59,7 +59,7 @@ import AppKit
             if !missing.isEmpty || actual.count != expected.count {
                 failures += 1
                 print("missing", missing.sorted().prefix(5), "extra", Set(actual).subtracting(expected).sorted().prefix(5))
-                print(TextExtractor.layoutDescription(document.items).prefix(950))
+                print(TextExtractor.layoutDescription(document.items))
             }
             fflush(stdout)
         }

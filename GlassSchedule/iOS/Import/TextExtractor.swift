@@ -83,7 +83,7 @@ enum TextExtractor {
         let markers = items.filter {
             $0.text.range(of: #"^@\s*[A-Za-z]-?\d{3,5}$"#, options: .regularExpression) != nil
         }
-        if markers.count >= 4, teachers.count > markers.count {
+        if markers.count >= 4, teachers.count >= 4 {
             let offsets = markers.compactMap { marker -> CGFloat? in
                 let nearby = teachers.filter { abs($0.rect.midX - marker.rect.midX) < 0.035 &&
                     abs($0.rect.midY - marker.rect.midY) < 0.05 }
@@ -96,19 +96,32 @@ enum TextExtractor {
                 for teacher in teachers {
                     if Task.isCancelled { break }
                     let x = teacher.rect.midX, y = teacher.rect.midY + dy
-                    guard abs(dy) > 0.008, !items.contains(where: {
-                        abs($0.rect.midX - x) < 0.035 && abs($0.rect.midY - y) < abs(dy) * 0.55 &&
-                        $0.text.range(of: #"[A-Za-z]-?\d{3,5}"#, options: .regularExpression) != nil
-                    }) else { continue }
-                    let rect = CGRect(x: (x - 0.055) * w, y: (y - abs(dy) * 0.6) * h,
-                                      width: 0.11 * w, height: abs(dy) * 1.2 * h).integral
-                    guard let crop = cgImage.cropping(to: rect),
-                          let found = try? await recognize(magnifyHeader(crop) ?? crop, page: 0, roomCodesOnly: true)
-                    else { continue }
-                    let text = found.sorted { $0.rect.minX < $1.rect.minX }.map(\.text).joined()
-                    guard let range = text.range(of: #"(?<![A-Za-z0-9])[A-Za-z]-?\d{3,5}$"#, options: .regularExpression)
-                    else { continue }
-                    items.append(TextItem(text: "@" + text[range],
+                    guard abs(dy) > 0.008 else { continue }
+                    let existing = items.filter { abs($0.rect.midX - x) < 0.035 &&
+                        abs($0.rect.midY - y) < abs(dy) * 0.55 }
+                    if existing.contains(where: {
+                        $0.text.range(of: #"^@?\s*[A-Za-z]-?\d{3,5}$"#, options: .regularExpression) != nil
+                    }) { continue }
+                    var recovered: String?
+                    // Alternate scales and language models when the @ glyph
+                    // is read as a letter or absorbed into the room code.
+                    for scale in [0.60, 0.48, 0.75] {
+                        let half = abs(dy) * scale
+                        let rect = CGRect(x: (x - 0.055) * w, y: (y - half) * h,
+                                          width: 0.11 * w, height: half * 2 * h).integral
+                        guard let crop = cgImage.cropping(to: rect),
+                              let found = try? await recognize(scale == 0.48 ? crop : magnifyHeader(crop) ?? crop,
+                                                               page: 0, roomCodesOnly: scale == 0.60)
+                        else { continue }
+                        let text = found.sorted { $0.rect.minX < $1.rect.minX }.map(\.text).joined()
+                        if let range = text.range(of: #"(?<![A-Za-z0-9])[A-Za-z]-?\d{3,5}$"#, options: .regularExpression) {
+                            recovered = String(text[range])
+                            break
+                        }
+                    }
+                    guard let recovered else { continue }
+                    items.removeAll { existing.contains($0) && $0.text.hasPrefix("@") }
+                    items.append(TextItem(text: "@" + recovered,
                         rect: CGRect(x: x - 0.025, y: y - abs(dy) * 0.35, width: 0.05, height: abs(dy) * 0.7), page: 0))
                 }
             }
