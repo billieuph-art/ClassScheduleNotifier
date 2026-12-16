@@ -74,8 +74,23 @@ enum TextExtractor {
                          options: .regularExpression) != nil
         }.count
         if (cgImage.height > cgImage.width && items.count >= 30)
-            || (teacherLabels >= 8 && roomLabels < teacherLabels) {
+            || (teacherLabels >= 8 && roomLabels != teacherLabels) {
             items = await recoverDenseText(cgImage, initial: items)
+        }
+        // Mixed-language recognition sometimes omits isolated @ room codes.
+        // Accept only observed codes near a teacher with no existing room.
+        let markers = items.filter { $0.text.hasPrefix("@") }
+        if markers.count >= 4, teacherLabels > markers.count,
+           let codes = try? await recognize(cgImage, page: 0, roomCodesOnly: true) {
+            for var code in codes {
+                guard let match = code.text.range(of: #"^@?\s*[A-Za-z]-?\d{3,5}$"#, options: .regularExpression),
+                      items.contains(where: { $0.text.contains("教师:") && abs($0.rect.midX - code.rect.midX) < 0.035 &&
+                          abs($0.rect.midY - code.rect.midY) < 0.05 }),
+                      !items.contains(where: { abs($0.rect.midX - code.rect.midX) < 0.035 &&
+                          abs($0.rect.midY - code.rect.midY) < code.rect.height * 0.65 }) else { continue }
+                code.text = String(code.text[match])
+                items.append(code)
+            }
         }
         items = await recoverWeekdayGaps(cgImage, initial: items, page: 0)
         guard !items.isEmpty else { throw ImportError.empty }
@@ -533,11 +548,11 @@ enum TextExtractor {
 
     #endif
 
-    static func recognize(_ cgImage: CGImage, page: Int) async throws -> [TextItem] {
+    static func recognize(_ cgImage: CGImage, page: Int, roomCodesOnly: Bool = false) async throws -> [TextItem] {
         var request = RecognizeTextRequest()
         request.recognitionLevel = .accurate
-        request.usesLanguageCorrection = true
-        request.recognitionLanguages = [Locale.Language(identifier: "zh-Hans"), Locale.Language(identifier: "en-US")]
+        request.usesLanguageCorrection = !roomCodesOnly
+        request.recognitionLanguages = roomCodesOnly ? [Locale.Language(identifier: "en-US")] : [Locale.Language(identifier: "zh-Hans"), Locale.Language(identifier: "en-US")]
         let observations = try await request.perform(on: cgImage)
         let raw: [TextItem] = observations.compactMap { observation in
             guard let candidate = observation.topCandidates(1).first else { return nil }

@@ -3,7 +3,7 @@ import AppKit
 @main struct ImageTests {
     static func main() async throws {
         var failures = 0
-        for style in 0..<4 {
+        for style in 0..<8 {
             let across = style % 2 == 0
             let w = across ? 238 : 350, h = across ? 288 : 207
             let width = 184 + w * 7, height = 100 + h * 7
@@ -32,7 +32,12 @@ import AppKit
                     let title = names[(d+p+style)%7].components(separatedBy: "|")
                     let teacher = teachers[(2*d+p)%7]
                     let room = "A\((d+1)*100+p+1)"
-                    let lines = title + ["教师："+teacher, (style < 2 ? "" : "教室：")+room]
+                    var lines = title + ["教师："+teacher, (style < 2 ? "" : "教室：")+room]
+                    if style == 4 || style == 5 {
+                        lines = title + ["@ " + room, "教师：" + teacher]
+                    } else if style >= 6 {
+                        lines = title + [teacher + "老师", room]
+                    }
                     let x = 174+w*j, y = 90+h*i
                     NSColor(calibratedWhite: (i+j)%2 == 0 ? 0.94 : 0.98, alpha: 1).setFill()
                     NSRect(x: x+3, y: height-y-h+3, width: w-6, height: h-6).fill()
@@ -42,6 +47,9 @@ import AppKit
             }
             NSGraphicsContext.current = nil
             let png = bitmap.representation(using: .png, properties: [:])!
+            if let dir = ProcessInfo.processInfo.environment["GRID_IMAGES"] {
+                try png.write(to: URL(fileURLWithPath: dir).appendingPathComponent("grid-\(style).png"))
+            }
             let document = try await TextExtractor.extract(cgImage: NSBitmapImageRep(data: png)!.cgImage!)
             let result = await ScheduleImporter.parse(document)
             let actual = result.drafts.map { "\($0.weekday) \($0.startPeriod)-\($0.endPeriod) \($0.startMinutes)-\($0.endMinutes) \($0.name) \($0.teacher) \($0.classroom)" }

@@ -448,6 +448,16 @@ enum HorizontalGridParser {
                 continue
             }
 
+            // A separate @ room line is metadata, including when OCR
+            // inserts whitespace or leaves the marker attached to the title.
+            if let marker = line.lastIndex(where: { $0 == "@" || $0 == "＠" }) {
+                let code = line[line.index(after: marker)...].trimmingCharacters(in: .whitespaces)
+                if code.range(of: #"^[A-Za-z]?-?\d{3,5}$"#, options: .regularExpression) != nil {
+                    if classroom.isEmpty { classroom = code }
+                    line = line[..<marker].trimmingCharacters(in: .whitespaces)
+                    if line.isEmpty { continue }
+                }
+            }
             // 先从混合行中抽出教室，再处理剩余的课名/教师文字。
             if let room = extractClassroomFragment(from: line) {
                 if classroom.isEmpty { classroom = room.value }
