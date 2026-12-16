@@ -3,6 +3,7 @@ import AppKit
 @main struct ImageTests {
     static func main() async throws {
         var failures = 0
+        // Each pair transposes the axes. Check all fields, not just the draft count.
         for style in 0..<8 {
             let across = style % 2 == 0
             let w = across ? 238 : 350, h = across ? 288 : 207
