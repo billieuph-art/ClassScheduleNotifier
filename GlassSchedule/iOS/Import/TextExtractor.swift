@@ -77,19 +77,40 @@ enum TextExtractor {
             || (teacherLabels >= 8 && roomLabels != teacherLabels) {
             items = await recoverDenseText(cgImage, initial: items)
         }
-        // Mixed-language recognition sometimes omits isolated @ room codes.
-        // Accept only observed codes near a teacher with no existing room.
-        let markers = items.filter { $0.text.hasPrefix("@") }
-        if markers.count >= 4, teacherLabels > markers.count,
-           let codes = try? await recognize(cgImage, page: 0, roomCodesOnly: true) {
-            for var code in codes {
-                guard let match = code.text.range(of: #"^@?\s*[A-Za-z]-?\d{3,5}$"#, options: .regularExpression),
-                      items.contains(where: { $0.text.contains("教师:") && abs($0.rect.midX - code.rect.midX) < 0.035 &&
-                          abs($0.rect.midY - code.rect.midY) < 0.05 }),
-                      !items.contains(where: { abs($0.rect.midX - code.rect.midX) < 0.035 &&
-                          abs($0.rect.midY - code.rect.midY) < code.rect.height * 0.65 }) else { continue }
-                code.text = String(code.text[match])
-                items.append(code)
+        // Learn the room line's offset from neighboring teacher/room pairs.
+        // Read the missing pixels in isolation, never infer a room number.
+        let teachers = items.filter { $0.text.contains("教师:") || $0.text.contains("教師:") }
+        let markers = items.filter {
+            $0.text.range(of: #"^@\s*[A-Za-z]-?\d{3,5}$"#, options: .regularExpression) != nil
+        }
+        if markers.count >= 4, teachers.count > markers.count {
+            let offsets = markers.compactMap { marker -> CGFloat? in
+                let nearby = teachers.filter { abs($0.rect.midX - marker.rect.midX) < 0.035 &&
+                    abs($0.rect.midY - marker.rect.midY) < 0.05 }
+                guard nearby.count == 1 else { return nil }
+                return marker.rect.midY - nearby[0].rect.midY
+            }.sorted()
+            if offsets.count >= 4 {
+                let dy = offsets[offsets.count / 2]
+                let w = CGFloat(cgImage.width), h = CGFloat(cgImage.height)
+                for teacher in teachers {
+                    if Task.isCancelled { break }
+                    let x = teacher.rect.midX, y = teacher.rect.midY + dy
+                    guard abs(dy) > 0.008, !items.contains(where: {
+                        abs($0.rect.midX - x) < 0.035 && abs($0.rect.midY - y) < abs(dy) * 0.55 &&
+                        $0.text.range(of: #"[A-Za-z]-?\d{3,5}"#, options: .regularExpression) != nil
+                    }) else { continue }
+                    let rect = CGRect(x: (x - 0.055) * w, y: (y - abs(dy) * 0.6) * h,
+                                      width: 0.11 * w, height: abs(dy) * 1.2 * h).integral
+                    guard let crop = cgImage.cropping(to: rect),
+                          let found = try? await recognize(magnifyHeader(crop) ?? crop, page: 0, roomCodesOnly: true)
+                    else { continue }
+                    let text = found.sorted { $0.rect.minX < $1.rect.minX }.map(\.text).joined()
+                    guard let range = text.range(of: #"(?<![A-Za-z0-9])[A-Za-z]-?\d{3,5}$"#, options: .regularExpression)
+                    else { continue }
+                    items.append(TextItem(text: "@" + text[range],
+                        rect: CGRect(x: x - 0.025, y: y - abs(dy) * 0.35, width: 0.05, height: abs(dy) * 0.7), page: 0))
+                }
             }
         }
         items = await recoverWeekdayGaps(cgImage, initial: items, page: 0)
