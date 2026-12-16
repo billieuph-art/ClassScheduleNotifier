@@ -126,6 +126,15 @@ enum LiveOCRCandidateTests {
               "two adjacent identical Tuesday cards retain both exact time spans and wrapped room 1216")
         check(SharedSettings.semesterStart == beforeImport && printed.detectedTeachingWeek == 13,
               "importing a historical snapshot does not shift the existing semester")
+        let typo = ["工称力", "学", "@5202"]
+        let corrected = ["工程力", "学", "@5202"]
+        check(OCRTextJoiner.confirmedTitle(in: typo, readings: [typo, corrected, ["工程力学@5202"]]) == corrected &&
+              OCRTextJoiner.confirmedTitle(in: ["連筑材", "料", "@7205"],
+                  readings: [["連筑材料@7205"], ["建筑材", "料", "@7205"], ["建筑材料@7205"]]) == ["建筑材", "料", "@7205"],
+              "prefer repeated same-card readings when a full-page title has a wrong glyph")
+        check(OCRTextJoiner.confirmedTitle(in: typo, readings: [typo, corrected, ["工程力学@6202"]]) == typo &&
+              OCRTextJoiner.confirmedTitle(in: typo, readings: [typo, typo, corrected, corrected]) == typo,
+              "different rooms and tied votes cannot change a title")
         let titleRead = ["水利工", "程造价", "二@121"]
         let cropRead = ["水利工", "程造价", "_@121", "6"]
         let repaired = OCRTextJoiner.recoverRoomSuffix(in: titleRead, readings: [titleRead, cropRead])

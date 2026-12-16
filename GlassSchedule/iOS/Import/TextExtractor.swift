@@ -293,6 +293,19 @@ enum TextExtractor {
                 })
                 if evidence.count == 1, let complete = evidence.first { selected[marker] = complete }
             }
+            if let room = selected.last, room.hasPrefix("@"), selected.count >= 2 {
+                let readings = Set(candidates.map { OCRTextJoiner.join($0) }.filter { $0.hasSuffix(room) })
+                if readings.count > 1, !shortRoom, let contrast = enhanced {
+                    // Different scale and polarity provide another check
+                    // without borrowing a course name from another day.
+                    for tile in [contrast, crop] where !Task.isCancelled {
+                        if let seen = try? await recognize(tile, page: 0) {
+                            candidates.append(lines(seen))
+                        }
+                    }
+                }
+                selected = OCRTextJoiner.confirmedTitle(in: selected, readings: candidates)
+            }
             cards.append(PrintedCourseCard(rect: rect, lines: selected))
         }
         return cards

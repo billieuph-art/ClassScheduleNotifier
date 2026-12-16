@@ -22,6 +22,32 @@ enum OCRTextJoiner {
         return parts.joined()
     }
 
+    /// The full page and isolated crops can disagree on a single glyph.
+    /// Only vote among equally complete readings of this rectangle, keeping
+    /// its room, teacher and line layout. Never copy a nearby class.
+    static func confirmedTitle(in lines: [String], readings: [[String]]) -> [String] {
+        guard let room = lines.last, room.hasPrefix("@"), lines.count > 1 else { return lines }
+        let name = lines.dropLast().joined()
+        guard name.count >= 3, name.allSatisfy(isIdeograph) else { return lines }
+        var votes: [String: Int] = [:]
+        for reading in readings {
+            let joined = join(reading)
+            guard joined.hasSuffix(room) else { continue }
+            let alternative = String(joined.dropLast(room.count))
+            guard alternative.count == name.count, alternative.allSatisfy(isIdeograph),
+                  zip(name, alternative).filter({ $0 != $1 }).count <= 1 else { continue }
+            votes[alternative, default: 0] += 1
+        }
+        guard let best = votes.values.max(), best >= 2,
+              votes.values.filter({ $0 == best }).count == 1,
+              let winner = votes.first(where: { $0.value == best })?.key, winner != name else { return lines }
+        var remaining = winner[...]
+        return lines.dropLast().map { line in
+            defer { remaining = remaining.dropFirst(line.count) }
+            return String(remaining.prefix(line.count))
+        } + [room]
+    }
+
     /// A full-frame pass can read the course title best, while a crop
     /// reads the final digit but loses a title glyph. Only use a standalone
     /// numeric continuation immediately after the identical room marker
