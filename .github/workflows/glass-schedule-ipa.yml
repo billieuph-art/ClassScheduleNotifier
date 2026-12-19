@@ -84,6 +84,12 @@ jobs:
               echo "Lite: removed PlugIns (Info.plist Live Activities keys kept like v1.0.11)"
             fi
 
+            # Set executable permissions before signing; never mutate app bundle after sealing.
+            chmod +x "$APP/GlassSchedule"
+            if [ -d "$APP/PlugIns" ]; then
+              find "$APP/PlugIns" -type f -name 'GlassScheduleWidgets' -exec chmod +x {} +
+            fi
+
             # 与可安装的 v1.0.7/1.0.11 一致：先扩展后主包 ad-hoc 签名（含 DER）
             if [ -d "$APP/PlugIns" ]; then
               for appex in "$APP"/PlugIns/*.appex; do
@@ -91,12 +97,6 @@ jobs:
                 codesign --force --sign - --timestamp=none --generate-entitlement-der "$appex"
               done
             fi
-            # Set executable permissions before signing; never mutate app bundle after sealing.
-            chmod +x "$APP/GlassSchedule"
-            if [ -d "$APP/PlugIns" ]; then
-              find "$APP/PlugIns" -type f -name 'GlassScheduleWidgets' -exec chmod +x {} \\;
-            fi
-
             codesign --force --sign - --timestamp=none --generate-entitlement-der "$APP"
             codesign --verify --deep --strict --verbose=2 "$APP"
             codesign -dv --verbose=2 "$APP" || true
@@ -150,6 +150,8 @@ jobs:
             GlassSchedule/GlassSchedule-sideload-lite.ipa
 
       - name: Publish release
+        # PR #3 verifies an older app version. Keep its push builds as artifacts only.
+        if: github.event_name == 'workflow_dispatch' || github.ref != 'refs/heads/fix/chaoxing-weekday-grid-completeness'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: glass-schedule-sideload-${{ github.run_number }}
