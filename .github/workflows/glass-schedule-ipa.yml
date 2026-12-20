@@ -2,7 +2,7 @@ name: GlassSchedule IPA
 
 on:
   push:
-    branches: ['fix/classio-weekly-grid-31']
+    branches: ['release/classio-2.0']
     paths:
       - "GlassSchedule/**"
       - ".github/workflows/glass-schedule-ipa.yml"
@@ -59,7 +59,7 @@ jobs:
           xcodebuild -project GlassSchedule.xcodeproj -scheme GlassSchedule \
             -configuration Release -destination 'generic/platform=iOS' \
             -derivedDataPath build \
-            CURRENT_PROJECT_VERSION=31 CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
             build > build.log 2>&1 || {
               echo "===== COMPILER ERRORS ====="
               grep -E "error:" build.log | sort -u | head -150
@@ -97,8 +97,8 @@ jobs:
             fi
 
             # Set executable permissions before signing; never mutate app bundle after sealing.
-            test "$(plutil -extract CFBundleVersion raw "$APP/Info.plist")" = "31"
-            test "$(plutil -extract CFBundleShortVersionString raw "$APP/Info.plist")" = "1.0.28"
+            test "$(plutil -extract CFBundleVersion raw "$APP/Info.plist")" = "32"
+            test "$(plutil -extract CFBundleShortVersionString raw "$APP/Info.plist")" = "2.0"
             chmod +x "$APP/GlassSchedule"
             if [ -d "$APP/PlugIns" ]; then
               find "$APP/PlugIns" -type f -name 'GlassScheduleWidgets' -exec chmod +x {} +
@@ -164,7 +164,7 @@ jobs:
             GlassSchedule/GlassSchedule-sideload-lite.ipa
 
   publish:
-    if: ${{ github.ref == 'refs/heads/fix/classio-weekly-grid-31' }}
+    if: ${{ github.ref == 'refs/heads/release/classio-2.0' }}
     needs: build-ipa
     runs-on: ubuntu-latest
     permissions:
@@ -174,22 +174,25 @@ jobs:
         with:
           name: GlassSchedule-sideload-ipas
           path: GlassSchedule
-      - name: Publish weekly screenshot fix
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: classio-1.0.28-31
-          name: Classio 1.0.28 (Build 31) 单周截图漏课修复
-          target_commitish: ${{ github.sha }}
-          overwrite_files: false
-          prerelease: true
-          fail_on_unmatched_files: true
-          files: |
-            GlassSchedule/GlassSchedule-sideload.ipa
-            GlassSchedule/GlassSchedule-sideload-lite.ipa
-          body: |
-            - 修复手机截图漏读节次导致整行课程丢失的问题。只采用局部重读确认的数字。
-            - 修复彩色满课表有 49 个课块时出现跨列拼接的问题，保留相邻的同名课程。
-            - 确认页显示检测到的课块数、勾选数和版本。部分课格无法定位时，保存前再次提醒。
-            - 单周课表未读到周次时，请先选择教学周或明确指定重复规则。
+      - name: Publish Classio 2.0
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release create classio-2.0-32 \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest \
+            --title 'Classio 2.0 (Build 32)' \
+            GlassSchedule/GlassSchedule-sideload.ipa \
+            GlassSchedule/GlassSchedule-sideload-lite.ipa \
+            --notes-file - <<'NOTES'
+          ## 课表截图导入
+          - 支持横向、纵向、彩色单周课表和多行课程名。保存前请核对课名、教室、时间和勾选数量。
+          - 修复独立的「单周」「双周」标记被当成每周的问题。没有标明截止周时按前 20 周计算，可在确认页修改。
+          - 合并导入保留已有的每周课程。同名同教室但时间不同的课程会分开保存，明确标注不同教师的课程也会分开。
+          - 保存失败时保留确认页并提示重试。
 
-            需 iOS 26 或更新版本，侧载前需重签。完整版保留小组件，Lite 移除扩展。
+          ## 安装
+          需要 iOS 26 或更新版本。两个 IPA 均需自行重签后侧载，任选一个即可。
+          - **GlassSchedule-sideload.ipa** 包含小组件与实时活动扩展。
+          - **GlassSchedule-sideload-lite.ipa** 不包含扩展，适合无法签名扩展的设备。
+          NOTES

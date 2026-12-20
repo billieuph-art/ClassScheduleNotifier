@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-sources=(Shared/Core/{ScheduleCore,Color+Hex}.swift iOS/Models/Course.swift
+sources=(Shared/Core/{ScheduleCore,Color+Hex}.swift iOS/Models/Course.swift iOS/Import/CourseImportStore.swift
   iOS/Import/{CourseDraft,OCRDocument,OCRCleanup,HeuristicParsers,LayoutParsers,HorizontalGridParser,ScheduleImporter,TextExtractor}.swift
   Tests/{LiveOCRTestSupport,SnapshotTests}.swift)
 fixture="$PWD/Tests/Fixtures/week-cards.png"

@@ -222,6 +222,9 @@ struct ImportView: View {
             } footer: {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(weekScopeFooter)
+                    if !replaceExisting && !existing.isEmpty {
+                        Text("合并时保留已有周次。原来每周都上的课程仍为每周。")
+                    }
                     versionLabel
                 }
             }
@@ -316,7 +319,7 @@ struct ImportView: View {
             return "默认保留截图里每门课自己的周次（含「单周」「双周」）。若识别有误，可改选手动选项整表覆盖，或点「修改」逐门调整。"
         case .screenshotWeek:
             if let week {
-                return "所有课只会写入第 \(week) 周。"
+                return "本次导入的课程归入第 \(week) 周。"
             }
             return "未读到教学周。请先选一周，或在“周次归属”中指定重复规则。"
         case .oddWeeks:
@@ -366,44 +369,15 @@ struct ImportView: View {
     private func save() {
         // 关闭/取消不会走到这里；仅确认保存才写入。无节次/时间的项即使勾选也不写入。
         let majorName = major.trimmingCharacters(in: .whitespaces)
-        if replaceExisting {
-            for course in existing { context.delete(course) }
-            for draft in drafts where draft.isIncluded && draft.canCommit {
-                context.insert(draft.makeCourse(major: majorName))
-            }
-        } else {
-            mergeIntoExisting(major: majorName)
+        do {
+            try CourseImportStore.save(drafts, major: majorName, replacing: replaceExisting, in: context)
+        } catch {
+            errorMessage = "课程未能保存，请重试。\n\(error.localizedDescription)"
+            return
         }
-        try? context.save()
         if !majorName.isEmpty { SharedSettings.defaults.set(majorName, forKey: SharedSettings.Key.defaultMajor) }
         Task { await AppCoordinator.shared.refreshAll() }
         dismiss()
-    }
-
-    /// 合并导入：同名同学期同节次则合并周次；否则新增（支持单双周两套课）。
-    private func mergeIntoExisting(major: String) {
-        for draft in drafts where draft.isIncluded && draft.canCommit {
-            if let match = existing.first(where: {
-                $0.name == draft.name
-                    && $0.weekday == draft.weekday
-                    && $0.startPeriod == draft.startPeriod
-                    && $0.endPeriod == draft.endPeriod
-                    && $0.classroom == draft.classroom
-            }) {
-                if draft.weeks.isEmpty {
-                    match.weeks = []
-                } else if match.weeks.isEmpty {
-                    // 旧数据是「每周」；新导入有明确周次时，改为明确周次（避免继续污染全学期）
-                    match.weeks = draft.weeks
-                } else {
-                    match.weeks = Array(Set(match.weeks + draft.weeks)).sorted()
-                }
-                if match.teacher.isEmpty { match.teacher = draft.teacher }
-                if !major.isEmpty { match.major = major }
-            } else {
-                context.insert(draft.makeCourse(major: major))
-            }
-        }
     }
 }
 
@@ -411,6 +385,7 @@ private struct DraftRow: View {
     @Binding var draft: CourseDraft
     let needsWeek: Bool
     @State private var expanded = false
+    @State private var weekInput: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -449,18 +424,22 @@ private struct DraftRow: View {
                 Picker("星期", selection: $draft.weekday) {
                     ForEach(1...7, id: \.self) { Text(WeekdayName.full($0)).tag($0) }
                 }
+                let lastPeriod = max(SharedSettings.periodSlots.last?.index ?? 1, draft.startPeriod, draft.endPeriod)
                 Stepper("开始：第\(max(draft.startPeriod, 1))节", value: Binding(
                     get: { max(draft.startPeriod, 1) },
                     set: { draft.startPeriod = $0; recomputeTimes() }
-                ), in: 1...16)
+                ), in: 1...lastPeriod)
                 Stepper("结束：第\(max(draft.endPeriod, draft.startPeriod, 1))节", value: Binding(
                     get: { max(draft.endPeriod, draft.startPeriod, 1) },
                     set: { draft.endPeriod = $0; recomputeTimes() }
-                ), in: max(draft.startPeriod, 1)...16)
+                ), in: max(draft.startPeriod, 1)...lastPeriod)
                 TextField("周次（如 13 或 1,3,5，留空为每周）", text: Binding(
-                    get: { draft.weeks.isEmpty ? "" : WeeksParser.format(draft.weeks).replacingOccurrences(of: "周", with: "") },
-                    set: { draft.weeks = WeeksParser.parse($0) }
+                    get: { weekInput ?? draft.weeks.map(String.init).joined(separator: ",") },
+                    set: { weekInput = $0; draft.weeks = WeeksParser.parse($0) }
                 ))
+                .onChange(of: draft.weeks) { _, weeks in
+                    if let weekInput, WeeksParser.parse(weekInput) != weeks { self.weekInput = nil }
+                }
             }
         }
         .opacity(draft.isIncluded ? 1 : 0.5)

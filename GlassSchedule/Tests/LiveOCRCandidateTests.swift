@@ -219,6 +219,25 @@ enum LiveOCRCandidateTests {
         check(imported.contains { $0.name == "机械制造基础" && $0.weekday == 3 && $0.classroom == "教三楼501" },
               "production importer retains the third weekday's class")
 
+        let oddWeeks = Array(stride(from: 1, through: 19, by: 2))
+        let evenWeeks = Array(stride(from: 2, through: 20, by: 2))
+        let alternatingGrid = await ScheduleImporter.parse(ExtractedDocument(items: items + [
+            token("单周", 0.30, 0.29), token("双周", 0.62, 0.47), token("每周", 0.30, 0.65)
+        ]))
+        let alternatingPreview = alternatingGrid.previewDrafts
+        check(alternatingGrid.initialWeekScope == .autoDetected && alternatingPreview.count == 3 &&
+              alternatingPreview.map(\.weeks) == [oddWeeks, evenWeeks, []] &&
+              alternatingPreview.allSatisfy { $0.canCommit && $0.isIncluded },
+              "plain odd/even labels in a grid retain each course's recurrence through preview")
+        check([oddWeeks, evenWeeks, [1, 3, 5, 7], [2, 4, 6, 8]].allSatisfy {
+            WeeksParser.parse(WeeksParser.format($0)) == $0
+        }, "formatted odd and even weeks survive editing and saving again")
+        check(WeeksParser.parse("单周（至 19）") == oddWeeks &&
+              WeeksParser.parse("（双周）") == evenWeeks &&
+              WeeksParser.parse("1-8周（单周）") == [1, 3, 5, 7] &&
+              WeeksParser.parse("单周实验室").isEmpty && WeeksParser.parse("双周@2209").isEmpty,
+              "parity labels respect explicit bounds without treating course or room text as labels")
+
         let fallbackCards = await ScheduleImporter.parse(ExtractedDocument(items: items, printedCards: printedCards))
         check(fallbackCards.printedCardCount == 7 && fallbackCards.drafts.count == 3 &&
               fallbackCards.hasUnlabeledGridCells && fallbackCards.requiresWeekChoice &&

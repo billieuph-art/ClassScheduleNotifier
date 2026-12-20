@@ -11,6 +11,7 @@ import AppKit
 /// in the test so neither the week nor the rectangles are supplied as input.
 @main struct SnapshotTests {
     static func main() async throws {
+        try verifyMerge()
         print("Reading weekly screenshot"); fflush(stdout)
         let png = try Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[1]))
         #if canImport(UIKit)
@@ -69,6 +70,41 @@ import AppKit
         }
     }
 
+    @MainActor private static func verifyMerge() throws {
+        let container = try ModelContainer(for: Course.self, StudyMaterial.self,
+                                           configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+        let writer = ModelContext(container)
+        let weekly = CourseDraft(name: "工程力学", classroom: "A202", weekday: 1,
+                                 startMinutes: 500, endMinutes: 560)
+        try CourseImportStore.save([weekly], major: "", replacing: true, in: writer)
+        var oneWeek = weekly
+        oneWeek.weeks = [13]
+        oneWeek.teacher = "王老师"
+        var later = oneWeek
+        later.startMinutes = 630
+        later.endMinutes = 720
+        var nextWeek = later
+        nextWeek.weeks = [14]
+        var otherTeacher = later
+        otherTeacher.teacher = "李老师"
+        var ignored = later
+        ignored.isIncluded = false
+        ignored.weeks = [15]
+        try CourseImportStore.save([oneWeek, later, nextWeek, otherTeacher, ignored],
+                                   major: "", replacing: false, in: writer)
+        let reader = ModelContext(container)
+        let saved = try reader.fetch(FetchDescriptor<Course>())
+        guard saved.count == 3,
+              saved.contains(where: { $0.startMinutes == 500 && $0.weeks.isEmpty && $0.teacher == "王老师" }),
+              saved.contains(where: { $0.startMinutes == 630 && $0.weeks == [13, 14] && $0.teacher == "王老师" }),
+              saved.contains(where: { $0.startMinutes == 630 && $0.weeks == [13] && $0.teacher == "李老师" })
+        else {
+            print("FAIL merging custom times, teachers or weeks")
+            exit(1)
+        }
+        print("PASS merging preserves weekly classes, separate clock times, teachers and selected weeks")
+    }
+
     private static func verifyCompressed(_ source: CGImageSource, maxSize: Int) async throws {
         let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
                                         kCGImageSourceThumbnailMaxPixelSize: maxSize]
@@ -91,10 +127,8 @@ import AppKit
         let container = try ModelContainer(for: Course.self, StudyMaterial.self,
                                            configurations: ModelConfiguration(isStoredInMemoryOnly: true))
         let writer = ModelContext(container)
-        for draft in drafts where draft.isIncluded && draft.canCommit {
-            writer.insert(draft.makeCourse(major: ""))
-        }
-        try writer.save()
+        try CourseImportStore.save(drafts, major: "", replacing: true, in: writer)
+        try CourseImportStore.save(drafts, major: "", replacing: false, in: writer)
         let reader = ModelContext(container)
         let saved = try reader.fetch(FetchDescriptor<Course>())
         let expected = [

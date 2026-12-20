@@ -328,8 +328,17 @@ enum WeeksParser {
     static func parse(_ text: String) -> [Int] {
         let raw = text.trimmingCharacters(in: .whitespacesAndNewlines)
         // 纯「每周」/「第1-16周（每周）」里的每周 → 有数字则取范围且不筛单双；仅「每周」→ 空
-        let everyWeekOnly = raw.replacingOccurrences(of: #"[（()）\s]"#, with: "", options: .regularExpression)
-        if everyWeekOnly == "每周" { return [] }
+        let compact = raw.replacingOccurrences(of: #"[（()）\s]"#, with: "", options: .regularExpression)
+        if compact == "每周" { return [] }
+        // 仅整行单双周标签沿用导入页的学期上限。兼容 format 输出和编辑框去掉「周」后的「单(至19)」。
+        if compact.range(of: #"^[单双](?:周|周?至[0-9]{1,2}周?)$"#, options: .regularExpression) != nil {
+            let scope: ImportWeekScope = compact.hasPrefix("单") ? .oddWeeks : .evenWeeks
+            if let last = Int(compact.filter(\.isNumber)) {
+                guard (1...30).contains(last) else { return [] }
+                return scope.weeks(detectedWeek: nil, through: last)
+            }
+            return scope.weeks(detectedWeek: nil)
+        }
 
         var t = raw.replacingOccurrences(of: "，", with: ",")
             .replacingOccurrences(of: "、", with: ",")
