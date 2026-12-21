@@ -22,6 +22,14 @@ enum LiveOCRCandidateTests {
               "different course levels require review")
         check(OCRCleanup.looksLikeMergedCourses("写作(一) 阅读(一)"),
               "neighbouring course titles require review")
+        for title in ["채플", "EF", "Literatur (Fremdsprache) Literature (foreign language)",
+                      "ART (En) 视觉艺术 (英文)", "自然 Science"] {
+            let course = draft(title, from: 500, to: 560)
+            check(course.canCommit && course.needsReview,
+                  "preserve bilingual subjects after manual review: \(title)")
+        }
+        check(OCRCleanup.looksLikeMergedCourses("Maths (A) Physics (B)"),
+              "unrelated titles with separate annotations still need review")
         let grid = [
             draft("水利工程造价二", start: 3, end: 4, room: "2313"),
             draft("水利工程造价二", day: 3, start: 1, end: 4, room: "2209"),

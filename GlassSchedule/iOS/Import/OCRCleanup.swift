@@ -82,7 +82,13 @@ enum OCRCleanup {
         // The two halves of a bilingual title may repeat the same course level.
         if parenPairs >= 2 {
             let translation = #"^[\p{Han}\s]+[(（]([一二三四五六七八九十0-9]+)[)）]\s*\p{Latin}[^()（）]*[(（]\1[)）]$"#
-            if t.range(of: translation, options: .regularExpression) == nil { return true }
+            // A translated language qualifier can appear twice in one title.
+            // Keep the rejection for unrelated pairs and mismatched levels.
+            let languagePair = #"(?i)^\p{Latin}[\p{Latin} .-]*\s*\((?:erst|zweit|dritt|fremd)sprache\)\s+\p{Latin}[\p{Latin} .-]*\s*\((?:1st|2nd|3rd|first|second|third|foreign) language\)$"#
+            let scriptPair = #"^[A-Z]{2,8}\s*\([A-Za-z]{2,3}\)\s*[\p{Han} ]+\s*\([\p{Han}]{1,3}[文語语]\)$"#
+            if ![translation, languagePair, scriptPair].contains(where: {
+                t.range(of: $0, options: .regularExpression) != nil
+            }) { return true }
         }
         let markers = ["大学", "高等", "线性", "程序", "思想", "中国", "形势", "离散", "数据", "概率", "体育", "英语", "物理", "数学"]
         let hits = markers.filter { t.contains($0) }.count
@@ -129,7 +135,7 @@ enum OCRCleanup {
                       options: .regularExpression) != nil {
             return true
         }
-        return ["語文","语文","班會","班会","家政","童軍","童军","公民","輔導","辅导","数学","數學","国語","國語","英語","物理","化学","化學","生物","歴史","歷史","地理","音楽","音樂","美術","体育","體育","理科","社会","情報","経済","法学","수학","영어","과학","물리","국어","화학","음악","미술","역사","체육","PE","IT","AI"].contains(text)
+        return ["語文","语文","班會","班会","家政","童軍","童军","公民","輔導","辅导","数学","數學","国語","國語","英語","物理","化学","化學","生物","歴史","歷史","地理","音楽","音樂","美術","体育","體育","理科","社会","情報","経済","法学","수학","영어","과학","물리","국어","화학","음악","미술","역사","체육","채플","PE","EF","IT","AI"].contains(text)
     }
 
     static func looksLikePersonNameOnly(_ raw: String) -> Bool {

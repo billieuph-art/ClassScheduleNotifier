@@ -65,6 +65,7 @@ enum TextExtractor {
 
     static func extract(cgImage: CGImage) async throws -> ExtractedDocument {
         var items = try await recognize(cgImage, page: 0)
+        if let table = try await subjectGrid(cgImage, seed: items) { return table }
         if let table = try await ruledWeek(cgImage, seed: items) {return table}
         if let table = try await schoolTable(cgImage, seed: items) {return table}
         items = try await refineSchedule(cgImage, items)
@@ -1514,6 +1515,7 @@ extension TextExtractor {
         }
       }
     }
+    if tag == "ko-KR" { applyInstructorKey(seed, to: &rows) }
     return ExtractedDocument(items: seed, schoolRows: rows, schoolUnplaced: skipped)
   }
 
@@ -1907,5 +1909,302 @@ extension TextExtractor {
     }
     guard drafts.count >= 3, Set(drafts.map(\.weekday)).count >= 2 else { return nil }
     return ExtractedDocument(items: seed, schoolRows: drafts, schoolUnplaced: unplaced)
+  }
+}
+
+extension TextExtractor {
+  // In a translated subject grid the second line belongs to the name.
+  // Keep this path separate from grids whose second line is a teacher.
+  fileprivate enum SubjectLayout { case paired, numbered, splitTimes, shaded }
+  fileprivate static func subjectGrid(_ image: CGImage, seed: [TextItem]) async throws
+    -> ExtractedDocument?
+  {
+    guard seed.count >= 20 else { return nil }
+    func has(_ s: String, _ pattern: String) -> Bool {
+      s.range(of: pattern, options: [.caseInsensitive, .regularExpression]) != nil
+    }
+    let signal = seed.map(\.text).joined(separator: "\n")
+    guard !has(signal, #"@|(?:week|semaine)\s*\d+|第\s*\d+\s*周|(?:teacher|教师|教室|room)\s*:"#) else {
+      return nil
+    }
+    let style: SubjectLayout
+    let language: String
+    if has(signal, #"Montag|Mittwoch|Donnerstag"#), has(signal, #"Monday|Wednesday|Thursday"#) {
+      style = .paired
+      language = "de-DE"
+    } else if has(signal, #"(?:recess|assembly|school cleaning)"#), has(signal, #"[課習會級學]"#),
+      has(signal, #"Mon\.|Wed\."#)
+    {
+      style = .numbered
+      language = "zh-Hant"
+    } else if has(signal, #"lunes|viernes"#), has(signal, #"recreo"#),
+      !has(signal, #"\d{1,2},\d\d"#)
+    {
+      style = .splitTimes
+      language = "es-ES"
+    } else if has(signal, #"break\s*time|homeroom"#), has(signal, #"Monday|Wednesday"#),
+      has(signal, #"课间|班会|午餐"#)
+    {
+      style = .shaded
+      language = "zh-Hans"
+    } else {
+      return nil
+    }
+    guard let grid = SchoolRules(image) else { return nil }
+    try Task.checkCancellation()
+    guard
+      let raw = try? await read(
+        image, page: 0, codesOnly: false, preference: [language], auto: false, tableMode: true)
+    else {
+      try Task.checkCancellation()
+      return nil
+    }
+    func label(_ item: TextItem) -> Int? {
+      let s = item.text.trimmingCharacters(in: CharacterSet(charactersIn: " ."))
+      return HorizontalGridParser.explicitDayLabel(International.normalized(s))
+    }
+    func header(_ items: [TextItem]) -> [TextItem]? {
+      LayoutRows.group(items.filter { $0.rect.midY < 0.3 && label($0) != nil }).first {
+        $0.compactMap(label) == [1, 2, 3, 4, 5]
+      }
+    }
+    guard let days = header(raw) ?? header(seed) else { return nil }
+    let y = days[0].rect.midY
+    let centers = days.map { $0.rect.midX }
+    let step = (centers[4] - centers[0]) / 4
+    guard step > 0.09, step < 0.2,
+      centers.indices.allSatisfy({
+        abs(centers[$0] - centers[0] - CGFloat($0) * step) < step * 0.17
+      })
+    else { return nil }
+    var edges = [CGFloat]()
+    for index in 0...5 {
+      let target = centers[0] + (CGFloat(index) - 0.5) * step
+      if style == .shaded {
+        edges.append(min(1, max(0, target)))
+        continue
+      }
+      guard let nearest = grid.down.min(by: { abs($0 - target) < abs($1 - target) }),
+        abs(nearest - target) < step * 0.21
+      else { return nil }
+      edges.append(nearest)
+    }
+    let left = edges[0]
+    let clock = try NSRegularExpression(pattern: #"(?<!\d)(\d{1,2})\s*[:.]\s*(\d\d)(?!\d)"#)
+    func moments(_ text: String) -> [Int] {
+      let s = text as NSString
+      return clock.matches(in: text, range: NSRange(location: 0, length: s.length)).compactMap {
+        m in
+        guard let h = Int(s.substring(with: m.range(at: 1))),
+          let n = Int(s.substring(with: m.range(at: 2))), h < 24, n < 60
+        else { return nil }
+        return h * 60 + n
+      }
+    }
+    func parts(_ tokens: [TextItem]) -> [String] {
+      LayoutRows.group(tokens).map { $0.map(\.text).joined(separator: " ") }
+    }
+    var unplaced = false
+    var bands = [(top: CGFloat, bottom: CGFloat, start: Int, end: Int)]()
+    if style == .shaded {
+      let axis = seed.filter {
+        $0.rect.midX < left && $0.rect.midY > y && !moments($0.text).isEmpty
+      }.sorted { $0.rect.midY < $1.rect.midY }
+      var pairs = [Bell]()
+      var pending: (CGFloat, Int)?
+      for t in axis {
+        let v = moments(t.text)
+        if v.count == 2 && pending == nil {
+          pairs.append(Bell(y: t.rect.midY, start: v[0], end: v[1]))
+        } else if v.count == 1, let first = pending {
+          pairs.append(Bell(y: (t.rect.midY + first.0) / 2, start: first.1, end: v[0]))
+          pending = nil
+        } else if v.count == 1 {
+          pending = (t.rect.midY, v[0])
+        } else {
+          return nil
+        }
+      }
+      guard pairs.count >= 4, pending == nil else { return nil }
+      for i in pairs.indices {
+        let p = pairs[i]
+        let lower = i > 0 ? pairs[i - 1].y : y
+        let upper = i + 1 < pairs.count ? pairs[i + 1].y : min(1.12, p.y + (p.y - lower))
+        bands.append(((lower + p.y) / 2, min(1, (p.y + upper) / 2), p.start, p.end))
+      }
+    } else {
+      let rules = grid.across.filter { $0 > y } + [CGFloat(1)]
+      for (top, bottom) in zip(rules, rules.dropFirst()) {
+        let side = raw.filter { $0.rect.midX < left && $0.rect.midY > top && $0.rect.midY < bottom }
+        let times = parts(side).flatMap(moments)
+        let printed = raw.filter {
+          $0.rect.midX > left && $0.rect.midY > top && $0.rect.midY < bottom
+        }
+        if style == .splitTimes && printed.contains(where: { has($0.text, "^recreo$") }) {
+          continue
+        }
+        if style == .numbered && !side.contains(where: { has($0.text, #"^\d{1,2}\s*[^\d]*$"#) }) {
+          continue
+        }
+        if style == .paired
+          && !(1...4).contains(where: { grid.hasColumnLine(edges[$0], from: top, to: bottom) })
+        {
+          continue
+        }
+        guard times.count == 2 else {
+          if !times.isEmpty && !printed.isEmpty { unplaced = true }
+          continue
+        }
+        bands.append((top, bottom, times[0], times[1]))
+      }
+    }
+    guard (3...25).contains(bands.count),
+      bands.allSatisfy({ $0.end > $0.start && $0.end - $0.start <= 200 }),
+      zip(bands, bands.dropFirst()).allSatisfy({ $0.end <= $1.start })
+    else { return nil }
+    // Only restore a confusable letter in an acronym when the complete
+    // uppercase spelling is attested elsewhere in these same pixels.
+    let capitals = Set(
+      (seed + raw).flatMap { $0.text.split(whereSeparator: { !$0.isLetter }) }.map(String.init)
+        .filter {
+          has($0, #"^[a-z]{3,8}$"#) && $0 == $0.uppercased()
+        })
+    var rows = [CourseDraft]()
+    for band in bands {
+      let line = raw.filter {
+        $0.rect.midY > band.top && $0.rect.midY < band.bottom && $0.rect.midX > left
+          && $0.rect.midX < edges[5]
+      }
+      if line.isEmpty { continue }
+      if line.count <= 2
+        && line.contains(where: {
+          has($0.text, #"^(?:Break\s*time|Homeroom|Lunch|Snack|Recreo)\b"#)
+        })
+      {
+        continue
+      }
+      var spans = [(Int, Int)]()
+      if style == .shaded {
+        // No rules: a repeated, sustained change in fill is a boundary.
+        // Do not expand an isolated title into empty neighbouring days.
+        let boundaries = (1...4).filter {
+          grid.fillChange(near: edges[$0], radius: step * 0.18, top: band.top, bottom: band.bottom)
+        }
+        let cuts = [0] + boundaries + [5]
+        for (a, b) in zip(cuts, cuts.dropFirst()) {
+          let group = line.filter { $0.rect.midX > edges[a] && $0.rect.midX < edges[b] }
+          let midpoint = (edges[a] + edges[b]) / 2
+          if b - a > 1 && !group.isEmpty
+            && group.allSatisfy({ abs($0.rect.midX - midpoint) < step * 0.25 })
+            && grid.fillChange(
+              near: edges[a], radius: step * 0.18, top: band.top, bottom: band.bottom)
+            && grid.hasRamp(left: edges[a], right: edges[b], top: band.top, bottom: band.bottom)
+          {
+            spans.append((a, b))
+          } else {
+            for col in a..<b { spans.append((col, col + 1)) }
+          }
+        }
+      } else {
+        spans = (0..<5).map { ($0, $0 + 1) }
+      }
+      for (a, b) in spans {
+        let cell = line.filter { $0.rect.midX > edges[a] && $0.rect.midX < edges[b] }
+        let lines = parts(cell)
+        guard !lines.isEmpty else { continue }
+        if style == .splitTimes && lines.count > 1
+          && (lines.allSatisfy({ has($0, #"^[A-ZÁÉÍÓÚÑ]{2,5}$"#) }) || lines.contains("VSC"))
+        {
+          unplaced = true
+          continue
+        }
+        var title = lines.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+        if style == .numbered || style == .shaded {
+          title = reconcileLabel(title, capitals: capitals)
+        }
+        if has(title, #"放學|放学|^dismissal\b"#) { continue }
+        guard title.count > 1, title.contains(where: { $0.isLetter }), moments(title).isEmpty else {
+          unplaced = true
+          continue
+        }
+        for col in a..<b {
+          rows.append(
+            CourseDraft(
+              name: title, weekday: col + 1, startMinutes: band.start, endMinutes: band.end))
+        }
+      }
+    }
+    guard rows.count >= 5, Set(rows.map(\.weekday)).count >= 3 else { return nil }
+    return ExtractedDocument(items: seed, schoolRows: rows, schoolUnplaced: unplaced)
+  }
+
+  fileprivate static func reconcileLabel(_ input: String, capitals: Set<String>) -> String {
+    let tokens = input.split(separator: " ").map { word -> String in
+      let s = String(word)
+      guard s.range(of: #"^(?=[A-Zil]{3,8}$)[A-Z]*[il][A-Z]*$"#, options: .regularExpression) != nil
+      else { return s }
+      let candidate = s.replacingOccurrences(of: "l", with: "I").uppercased()
+      return capitals.contains(candidate) ? candidate : s
+    }
+    // Scope the visual substitutions to noun phrases on bilingual grids.
+    return tokens.joined(separator: " ")
+      .replacingOccurrences(of: #"^本士(?=[語语](?:言|文))"#, with: "本土", options: .regularExpression)
+      .replacingOccurrences(of: #"^斑(?=[級级](?:時|时|活|管))"#, with: "班", options: .regularExpression)
+  }
+
+  // Match a course key only if the same page provides an unambiguous
+  // three-column legend (subject, instructor, Korean description).
+  fileprivate static func applyInstructorKey(_ items: [TextItem], to rows: inout [CourseDraft]) {
+    var names = [String: Set<String>]()
+    let titles = Set(rows.map { $0.name.lowercased() })
+    for line in LayoutRows.group(items.filter { $0.rect.midY > 0.5 }) where line.count == 3 {
+      let key = line[0].text.lowercased()
+      guard titles.contains(key),
+        line[1].text.range(of: #"^\p{Lu}[\p{L} .'-]{1,34}$"#, options: .regularExpression) != nil,
+        line[2].text.range(of: #"[가-힣]{2,}"#, options: .regularExpression) != nil
+      else { continue }
+      names[key, default: []].insert(line[1].text)
+    }
+    guard names.count >= 3 else { return }
+    for i in rows.indices where rows[i].teacher.isEmpty {
+      if let values = names[rows[i].name.lowercased()], values.count == 1,
+        let teacher = values.first
+      {
+        rows[i].teacher = teacher
+      }
+    }
+  }
+}
+
+extension SchoolRules {
+  fileprivate func fillChange(near x: CGFloat, radius: CGFloat, top: CGFloat, bottom: CGFloat)
+    -> Bool
+  {
+    let first = max(3, Int((x - radius) * CGFloat(w)))
+    let last = min(w - 4, Int((x + radius) * CGFloat(w)))
+    let start = max(0, Int(top * CGFloat(h)))
+    let end = min(h, Int(bottom * CGFloat(h)))
+    guard first <= last, end > start else { return false }
+    for col in first...last {
+      var hits = 0
+      for y in start..<end {
+        let p = y * w + col
+        if gray[p + 3] > 105 && Int(gray[p - 3]) - Int(gray[p + 3]) > 33 { hits += 1 }
+      }
+      if hits * 2 > end - start { return true }
+    }
+    return false
+  }
+  fileprivate func hasRamp(left: CGFloat, right: CGFloat, top: CGFloat, bottom: CGFloat) -> Bool {
+    let y0 = max(0, Int(top * CGFloat(h)))
+    let y1 = min(h, Int(bottom * CGFloat(h)))
+    guard right > left, y1 > y0 else { return false }
+    let sample = [0.14, 0.4, 0.63, 0.85].map { t -> UInt8 in
+      let x = max(0, min(w - 1, Int((left + (right - left) * CGFloat(t)) * CGFloat(w))))
+      let col = (y0..<y1).map { gray[$0 * w + x] }.sorted()
+      return col[col.count / 2]
+    }
+    return sample[0] > 110 && Int(sample[3]) - Int(sample[0]) > 30
+      && zip(sample, sample.dropFirst()).allSatisfy { $0 < $1 }
   }
 }

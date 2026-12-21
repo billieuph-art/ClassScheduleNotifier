@@ -97,7 +97,7 @@ jobs:
             fi
 
             # Set executable permissions before signing; never mutate app bundle after sealing.
-            test "$(plutil -extract CFBundleVersion raw "$APP/Info.plist")" = "37"
+            test "$(plutil -extract CFBundleVersion raw "$APP/Info.plist")" = "38"
             test "$(plutil -extract CFBundleShortVersionString raw "$APP/Info.plist")" = "2.0"
             chmod +x "$APP/GlassSchedule"
             if [ -d "$APP/PlugIns" ]; then
@@ -179,20 +179,19 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          gh release create classio-2.0-37 \
+          gh release create classio-2.0-38 \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest \
-            --title 'Classio 2.0 (Build 37)' \
+            --title 'Classio 2.0 (Build 38)' \
             GlassSchedule/GlassSchedule-sideload.ipa \
             GlassSchedule/GlassSchedule-sideload-lite.ipa \
             --notes-file - <<'NOTES'
-          ## 多语言课表与复习资料
-          - 可跟随系统或手动选择简体中文、繁体中文、英语、日语、韩语、法语、西班牙语和土耳其语。课表识别可处理与界面不同的语言。
-          - 改进中文数字节次、跨行双语课名、相邻课格、合并时段、教师图例和教室的识别。
-          - 支持多语复习资料的文字识别与原文摘录。
-          - 保存前请核对课名、时间、周次和勾选数量。原表缺少教师和教室时需要手动确认。只有节次时请检查学校作息。
+          ## 课表导入与保存
+          - 改进双语课名、星期与起止时间的匹配，减少课名误作教师、跨天课程漏读和非教学时段误选。
+          - 支持从同页教师对照表匹配任课教师。修复部分韩语短课名在预览中可见、确认后却无法保存的问题。
+          - 分组、分段信息不明确的课格请对照原表补录。缺少教师和教室的课程请在预览中确认勾选。
 
-          ## 安装
-          需要 iOS 26 或更新版本。两个 IPA 均需自行重签后侧载，任选一个即可。
-          - **GlassSchedule-sideload.ipa** 包含小组件与实时活动扩展。请为主程序与扩展配置相同的 App Group。
-          - **GlassSchedule-sideload-lite.ipa** 不包含扩展，适合无法签名扩展的设备。
+          ## iPhone 侧载
+          适用于 iOS 26 或更高版本。两个包均需自行重签，任选一个即可。覆盖安装前建议备份课表。
+          - **GlassSchedule-sideload-lite.ipa** 仅含主应用，推荐使用免费个人团队或无法签名扩展的用户选择。
+          - **GlassSchedule-sideload.ipa** 含小组件和实时活动扩展。请保留扩展，并为主程序和扩展配置相同的 App Group。
           NOTES
