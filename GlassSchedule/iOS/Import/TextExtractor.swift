@@ -69,6 +69,7 @@ enum TextExtractor {
         if let table = try await ruledWeek(cgImage, seed: items) {return table}
         if let table = try await schoolTable(cgImage, seed: items) {return table}
         items = try await refineSchedule(cgImage, items)
+        if let list = courseList(items) { return list }
         items = await recoverHeaders(cgImage, items:items)
         // On dense screenshots Vision can drop small text near an
         // edge. Retry overlapping strips and bring their positions back into
@@ -1515,6 +1516,7 @@ extension TextExtractor {
         }
       }
     }
+    if tag == "ja-JP" { reconcileLevels(&rows) }
     if tag == "ko-KR" { applyInstructorKey(seed, to: &rows) }
     return ExtractedDocument(items: seed, schoolRows: rows, schoolUnplaced: skipped)
   }
@@ -1915,7 +1917,7 @@ extension TextExtractor {
 extension TextExtractor {
   // In a translated subject grid the second line belongs to the name.
   // Keep this path separate from grids whose second line is a teacher.
-  fileprivate enum SubjectLayout { case paired, numbered, splitTimes, shaded }
+  fileprivate enum SubjectLayout { case paired, numbered, splitTimes, shaded, italian }
   fileprivate static func subjectGrid(_ image: CGImage, seed: [TextItem]) async throws
     -> ExtractedDocument?
   {
@@ -1937,6 +1939,9 @@ extension TextExtractor {
     {
       style = .numbered
       language = "zh-Hant"
+    } else if has(signal, #"luned[iì]"#), has(signal, #"venerd[iì]"#) {
+      style = .italian
+      language = "it-IT"
     } else if has(signal, #"lunes|viernes"#), has(signal, #"recreo"#),
       !has(signal, #"\d{1,2},\d\d"#)
     {
@@ -1952,12 +1957,20 @@ extension TextExtractor {
     }
     guard let grid = SchoolRules(image) else { return nil }
     try Task.checkCancellation()
-    guard
-      let raw = try? await read(
+    let raw: [TextItem]
+    let numberedPeriods = style == .numbered &&
+      seed.filter { has($0.text, #"^第[一二三四五六七八九十0-9]+[節节]$"#) }.count >= 3
+    if style == .italian || numberedPeriods {
+      // Preserve the automatic pass for mixed Chinese and small Latin lines.
+      raw = seed
+    } else {
+      guard let focused = try? await read(
         image, page: 0, codesOnly: false, preference: [language], auto: false, tableMode: true)
-    else {
-      try Task.checkCancellation()
-      return nil
+      else {
+        try Task.checkCancellation()
+        return nil
+      }
+      raw = focused
     }
     func label(_ item: TextItem) -> Int? {
       let s = item.text.trimmingCharacters(in: CharacterSet(charactersIn: " ."))
@@ -1980,7 +1993,7 @@ extension TextExtractor {
     var edges = [CGFloat]()
     for index in 0...5 {
       let target = centers[0] + (CGFloat(index) - 0.5) * step
-      if style == .shaded {
+      if style == .shaded || (style == .italian && index == 5 && target > 0.98) {
         edges.append(min(1, max(0, target)))
         continue
       }
@@ -2043,7 +2056,10 @@ extension TextExtractor {
         if style == .splitTimes && printed.contains(where: { has($0.text, "^recreo$") }) {
           continue
         }
-        if style == .numbered && !side.contains(where: { has($0.text, #"^\d{1,2}\s*[^\d]*$"#) }) {
+        if numberedPeriods {
+          guard side.contains(where: { has($0.text, #"^第[一二三四五六七八九十0-9]+[節节]$"#) })
+          else { continue }
+        } else if style == .numbered && !side.contains(where: { has($0.text, #"^\d{1,2}\s*[^\d]*$"#) }) {
           continue
         }
         if style == .paired
@@ -2135,6 +2151,21 @@ extension TextExtractor {
       }
     }
     guard rows.count >= 5, Set(rows.map(\.weekday)).count >= 3 else { return nil }
+    if numberedPeriods { reconcileTranslations(&rows) }
+    if style == .splitTimes || style == .italian {
+      let labels = Dictionary(grouping: raw.filter { $0.rect.midX > left }, by: \.text)
+      for i in rows.indices {
+        let name = rows[i].name
+        let shorter = String(name.dropLast())
+        guard name.range(of: #"^[A-ZÁÉÍÓÚÑ]{5,}$"#, options: .regularExpression) != nil,
+          let unique = labels[name], unique.count == 1, let sample = unique.first,
+          let others = labels[shorter]
+        else { continue }
+        if others.contains(where: { grid.sameInk(sample.rect, $0.rect) }) {
+          rows[i].name = shorter
+        }
+      }
+    }
     return ExtractedDocument(items: seed, schoolRows: rows, schoolUnplaced: unplaced)
   }
 
@@ -2206,5 +2237,147 @@ extension SchoolRules {
     }
     return sample[0] > 110 && Int(sample[3]) - Int(sample[0]) > 30
       && zip(sample, sample.dropFirst()).allSatisfy { $0 < $1 }
+  }
+}
+
+extension TextExtractor {
+  // A list of courses has days in the body. Require a unique header, one
+  // course identifier per row and agreement between translated weekdays.
+  fileprivate static func courseList(_ items: [TextItem]) -> ExtractedDocument? {
+    guard items.count >= 15 else { return nil }
+    let fields = ["course code", "course title", "lecturer", "day and time", "room"]
+    let headers = LayoutRows.group(items.filter { fields.contains($0.text.lowercased()) })
+      .filter { $0.map { $0.text.lowercased() } == fields }
+    guard headers.count == 1, let header = headers.first else { return nil }
+    let centers = header.map { $0.rect.midX }
+    guard zip(centers, centers.dropFirst()).allSatisfy({ $1 - $0 > 0.07 }) else { return nil }
+    let y = header.map { $0.rect.maxY }.max()!
+    let body = items.filter { $0.rect.midY > y }
+    func col(_ token: TextItem) -> Int {
+      let x = token.rect.midX
+      return centers.indices.min { abs(centers[$0] - x) < abs(centers[$1] - x) }!
+    }
+    let codes = body.filter { col($0) == 0 }.sorted { $0.rect.midY < $1.rect.midY }
+    guard codes.count >= 2,
+      codes.allSatisfy({
+        $0.text.range(of: #"^[A-Z]{2,8}[ -]?\d{2,5}[A-Z]?$"#, options: .regularExpression) != nil
+      })
+    else { return nil }
+    let clock = try! NSRegularExpression(pattern: #"^(\d{1,2}):(\d\d)\s*[-–—]\s*(\d{1,2}):(\d\d)$"#)
+    var rows = [CourseDraft]()
+    for i in codes.indices {
+      let cy = codes[i].rect.midY
+      let top = i == 0 ? y : (cy + codes[i - 1].rect.midY) / 2
+      let bottom = i + 1 == codes.count ? 1 : (cy + codes[i + 1].rect.midY) / 2
+      let line = body.filter { $0.rect.midY > top && $0.rect.midY < bottom }
+      func parts(_ index: Int) -> [String] {
+        LayoutRows.group(line.filter { col($0) == index }).map {
+          $0.map(\.text).joined(separator: " ")
+        }
+      }
+      let slot = parts(3)
+      guard slot.count == 2 else { return nil }
+      let days = slot[0].split(separator: "/").map {
+        HorizontalGridParser.explicitDayLabel(International.normalized(String($0)))
+      }
+      let t = slot[1] as NSString
+      guard let day = days.first ?? nil, days.allSatisfy({ $0 == day }),
+        let match = clock.firstMatch(in: slot[1], range: NSRange(location: 0, length: t.length))
+      else { return nil }
+      let v = (1...4).compactMap { Int(t.substring(with: match.range(at: $0))) }
+      guard v.count == 4, v[0] < 24, v[2] < 24, v[1] < 60, v[3] < 60 else { return nil }
+      let start = v[0] * 60 + v[1]
+      let end = v[2] * 60 + v[3]
+      let titles = parts(1)
+      let instructors = parts(2)
+      let rooms = parts(4)
+      guard end > start, (1...3).contains(titles.count), instructors.count == 1,
+        (1...2).contains(rooms.count)
+      else { return nil }
+      rows.append(
+        CourseDraft(
+          name: ([codes[i].text] + titles).joined(separator: " "),
+          classroom: rooms.joined(separator: " "), teacher: instructors[0], weekday: day,
+          startMinutes: start, endMinutes: end))
+    }
+    return ExtractedDocument(items: items, schoolRows: rows)
+  }
+
+  // A second numbered level on the same sheet must corroborate the Latin
+  // stem and both numbers. Leave unrelated words ending in l alone.
+  fileprivate static func reconcileLevels(_ rows: inout [CourseDraft]) {
+    let titles = Set(rows.map(\.name))
+    for i in rows.indices {
+      let name = rows[i].name
+      guard name.last == "l" || name.last == "I",
+        let split = name.range(
+          of: #"(?<=[\p{Han}ぁ-ヺ])1\s+(?=[A-Za-z])"#, options: .regularExpression)
+      else { continue }
+      let prefix = name[..<split.lowerBound]
+      let latin = name[split.upperBound...].dropLast()
+      let matches = titles.filter { other in
+        guard let digit = other.last, digit.isNumber, digit != "1" else { return false }
+        return other.lowercased() == "\(prefix)\(digit) \(latin)\(digit)".lowercased()
+      }
+      if matches.count == 1, let match = matches.first, let number = match.last {
+        rows[i].name =
+          String(match.dropLast()).replacingOccurrences(of: "\(number) ", with: "1 ") + "1"
+      }
+    }
+  }
+
+  fileprivate static func reconcileTranslations(_ rows: inout [CourseDraft]) {
+    var votes = [String: [String: Int]]()
+    func pair(_ name: String) -> (String, String)? {
+      guard let gap = name.range(of: #"(?<=\p{Han})\s+(?=[A-Za-z])"#, options: .regularExpression)
+      else { return nil }
+      return (String(name[..<gap.lowerBound]), String(name[gap.upperBound...]))
+    }
+    for row in rows {
+      if let (key, en) = pair(row.name) { votes[key, default: [:]][en, default: 0] += 1 }
+    }
+    for i in rows.indices {
+      guard let (key, en) = pair(rows[i].name), let counts = votes[key], counts[en] == 1,
+        let best = counts.max(by: { $0.value < $1.value }), best.value >= 3,
+        best.value * 2 > counts.values.reduce(0, +), en.count >= 9,
+        abs(best.key.count - en.count) <= 2,
+        best.key.lowercased().suffix(6) == en.lowercased().suffix(6)
+      else { continue }
+      rows[i].name = key + " " + best.key
+    }
+  }
+}
+
+extension SchoolRules {
+  // Compare ink profiles in the original pixels. A trailing glyph really
+  // printed on the page should alter the width or the column densities.
+  fileprivate func sameInk(_ a: CGRect, _ b: CGRect) -> Bool {
+    func profile(_ rect: CGRect) -> [Int] {
+      let x0 = max(0, Int(rect.minX * CGFloat(w)))
+      let x1 = min(w, Int(ceil(rect.maxX * CGFloat(w))))
+      let y0 = max(0, Int(rect.minY * CGFloat(h)))
+      let y1 = min(h, Int(ceil(rect.maxY * CGFloat(h))))
+      guard x0 < x1, y0 < y1 else { return [] }
+      var counts = [Int](repeating: 0, count: x1 - x0)
+      for y in y0..<y1 {
+        for x in x0..<x1 where gray[y * w + x] < 110 { counts[x - x0] += 1 }
+      }
+      guard let first = counts.firstIndex(where: { $0 > 0 }),
+        let last = counts.lastIndex(where: { $0 > 0 })
+      else { return [] }
+      return Array(counts[first...last])
+    }
+    let left = profile(a)
+    let right = profile(b)
+    guard left.count >= 28, abs(left.count - right.count) <= 2 else { return false }
+    let total = left.reduce(0, +) + right.reduce(0, +)
+    for offset in -2...2 {
+      var shared = 0
+      for i in left.indices where right.indices.contains(i + offset) {
+        shared += min(left[i], right[i + offset])
+      }
+      if 200 * shared >= 90 * total { return true }
+    }
+    return false
   }
 }

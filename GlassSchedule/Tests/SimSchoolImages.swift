@@ -12,7 +12,11 @@ import Foundation
       at: directory, includingPropertiesForKeys: nil)
     let saved = UserDefaults.standard.string(forKey: L.key)
     defer { UserDefaults.standard.set(saved, forKey: L.key) }
-    UserDefaults.standard.set("en", forKey: L.key)
+    let language = ProcessInfo.processInfo.environment["CLASSIO_TEST_LANGUAGE"] ?? "en"
+    guard L.languages.contains(language) else { fatalError("Invalid test language") }
+    UserDefaults.standard.set(language, forKey: L.key)
+    precondition(L.current == language)
+    print("App language", L.current)
     for url in files.sorted(by: { $0.lastPathComponent < $1.lastPathComponent })
     where url.pathExtension == "png" {
       let id = url.deletingPathExtension().lastPathComponent
@@ -48,7 +52,7 @@ import Foundation
            "title":d.name,"teacher":d.teacher,"room":d.classroom,"weeks":d.weeks,"selected":true]
         }
         let report: [String: Any] = [
-          "saved":persisted,
+          "saved":persisted, "language":L.current,
           "items": boxes, "rows": rows, "unplaced": result.hasUnlabeledGridCells,
           "needsWeek": result.requiresWeekChoice,
         ]

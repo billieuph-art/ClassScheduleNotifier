@@ -1,9 +1,16 @@
-# Classio 2.0 · Build 38
+# Classio 2.0 · Build 39
 
-适用于 iOS 26 或更高版本的 iPhone。可在 [GitHub 正式发行页](https://github.com/billieuph-art/ClassScheduleNotifier/releases/tag/classio-2.0-38) 下载。两个 IPA 均需自行重签，任选一个即可。
+适用于 iOS 26 或更高版本的 iPhone。可在 [GitHub 正式发行页](https://github.com/billieuph-art/ClassScheduleNotifier/releases/tag/classio-2.0-39) 下载。两个 IPA 均需自行重签，任选一个即可。
 
 - **GlassSchedule-sideload-lite.ipa** 只含主程序，适合无法为扩展签名的用户。
 - **GlassSchedule-sideload.ipa** 还含小组件和实时活动扩展。签名时请保留扩展并为两个目标正确配置同一 App Group。共享数据依赖签名权限。
+
+## Build 39 课表识别更新
+
+- 改进土耳其语与英语双语清单的识别，分别提取课程代码、课名、教师、星期、时间和地点。
+- 根据中文节次区分课程和午餐等活动，改进繁中与英文混排的课名识别。
+- 用同页文字核对日英课名的等级数字，减少西班牙语和意大利语课名末尾多读字母的情况。
+- 支持意大利语星期表头和分行显示的起止时间。应用界面仍支持八种语言。
 
 ## Build 38 课表导入修复
 

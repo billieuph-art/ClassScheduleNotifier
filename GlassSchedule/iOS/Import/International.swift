@@ -2,13 +2,13 @@ import Foundation
 
 enum International {
   static let days = [
-    "monday mon lundi lun lunes pazartesi pzt 月曜日 月曜 월요일 월 週一",
-    "tuesday tue tues mardi mar martes salı sal 火曜日 火曜 화요일 화 週二",
-    "wednesday wed mercredi mer miércoles mié miercoles miércoles çarşamba çar 水曜日 水曜 수요일 수 週三",
-    "thursday thu thurs jeudi jeu jueves jue perşembe per 木曜日 木曜 목요일 목 週四",
-    "friday fri vendredi ven viernes vie cuma cum 金曜日 金曜 금요일 금 週五",
-    "saturday sat samedi sam sábado sáb cumartesi cmt 土曜日 土曜 토요일 토 週六",
-    "sunday sun dimanche dim domingo dom pazar paz 日曜日 日曜 일요일 일 週日 週天",
+    "monday lunedì mon lundi lun lunes pazartesi pzt 月曜日 月曜 월요일 월 週一",
+    "tuesday martedì tue tues mardi mar martes salı sal 火曜日 火曜 화요일 화 週二",
+    "wednesday mercoledì wed mercredi mer miércoles mié miercoles miércoles çarşamba çar 水曜日 水曜 수요일 수 週三",
+    "thursday giovedì thu thurs jeudi jeu jueves jue perşembe per 木曜日 木曜 목요일 목 週四",
+    "friday venerdì fri vendredi ven viernes vie cuma cum 金曜日 金曜 금요일 금 週五",
+    "saturday sabato sat samedi sam sábado sáb cumartesi cmt 土曜日 土曜 토요일 토 週六",
+    "sunday domenica sun dimanche dim domingo dom pazar paz 日曜日 日曜 일요일 일 週日 週天",
   ]
   private static func fold(_ s: String) -> String {
     s.folding(
