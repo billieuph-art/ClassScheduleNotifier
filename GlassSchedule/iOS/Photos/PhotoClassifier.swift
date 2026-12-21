@@ -6,7 +6,7 @@ import SwiftData
 @MainActor
 final class PhotoClassifier: ObservableObject {
     static let shared = PhotoClassifier()
-    private static let skippedKey = "skippedPhotoAssets"
+    private static let skippedKey = "skippedPhotoAssets.multilingual.v1"
 
     @Published private(set) var isRunning = false
     @Published private(set) var progress: Double = 0
@@ -23,22 +23,22 @@ final class PhotoClassifier: ObservableObject {
         guard !isRunning else { return }
         if !PhotoLibraryService.hasAccess {
             guard requestAccessIfNeeded, await PhotoLibraryService.requestAccess() else {
-                status = "未获得照片访问权限"
+                if requestAccessIfNeeded { lastSummary = L.t("未获得照片访问权限。可在系统设置中允许访问所选照片。") }
                 return
             }
         }
 
         isRunning = true
         progress = 0
-        status = "正在查找上课期间拍摄的照片…"
+        status = L.t("正在查找上课期间拍摄的照片…")
         defer { isRunning = false }
 
         let store = DataStore.shared
         let courses = store.courses()
         let byID = Dictionary(uniqueKeysWithValues: courses.map { ($0.id, $0) })
         var skippedIDs = Set(SharedSettings.defaults.stringArray(forKey: Self.skippedKey) ?? [])
-        let known = Set(((try? store.context.fetch(FetchDescriptor<StudyMaterial>())) ?? []).map(\.assetLocalIdentifier))
-            .union(skippedIDs)
+        var known = Set(((try? store.context.fetch(FetchDescriptor<StudyMaterial>())) ?? []).map(\.assetLocalIdentifier))
+            .union(requestAccessIfNeeded ? [] : skippedIDs)
         let tolerance = TimeInterval(SharedSettings.photoToleranceMinutes * 60)
         let occurrences = ScheduleQuery.occurrences(of: courses.map(\.snapshot), from: start, to: end,
                                                     semesterStart: SharedSettings.semesterStart)
@@ -57,14 +57,17 @@ final class PhotoClassifier: ObservableObject {
                                                          to: occurrence.end.addingTimeInterval(tolerance))
                 .filter { !known.contains($0.localIdentifier) }
             guard !candidates.isEmpty else { continue }
-            status = "正在分析「\(course.name)」第\(occurrence.week)周的 \(candidates.count) 张照片…"
+            status = L.t("正在分析「{0}」第{1}周的 {2} 张照片…", course.name, occurrence.week, candidates.count)
 
             var accepted: [PHAsset] = []
             for asset in candidates {
-                guard let image = await PhotoLibraryService.image(for: asset, maxDimension: 1_600) else { continue }
+                guard !Task.isCancelled else {return}
+                guard let image = await PhotoLibraryService.image(for: asset, maxDimension: 2_048) else { continue }
                 let analysis = await MaterialAnalyzer.analyze(image: image, courseName: course.name)
+                guard !Task.isCancelled else {return}
                 if SharedSettings.onlyStudyPhotos && !analysis.isStudyMaterial {
                     skipped += 1
+                    known.insert(asset.localIdentifier)
                     skippedIDs.insert(asset.localIdentifier)
                     continue
                 }
@@ -82,6 +85,8 @@ final class PhotoClassifier: ObservableObject {
                                              title: analysis.title, summary: analysis.summary,
                                              keywords: analysis.keywords, course: course)
                 store.context.insert(material)
+                known.insert(asset.localIdentifier)
+                skippedIDs.remove(asset.localIdentifier)
                 accepted.append(asset)
             }
 
@@ -108,7 +113,7 @@ final class PhotoClassifier: ObservableObject {
         progress = 1
         status = ""
         lastSummary = added == 0 && skipped == 0
-            ? "没有发现新的上课照片"
-            : "新归类 \(added) 张照片" + (skipped > 0 ? "，跳过 \(skipped) 张非学习资料" : "")
+            ? L.t("没有发现新的上课照片")
+            : L.t("新归类 {0} 张照片", added) + (skipped > 0 ? L.t("，跳过 {0} 张非学习资料", skipped) : "")
     }
 }

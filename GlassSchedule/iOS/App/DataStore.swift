@@ -9,15 +9,8 @@ final class DataStore {
 
     private init() {
         let schema = Schema([Course.self, StudyMaterial.self])
-        let configuration: ModelConfiguration
-        if AppGroup.isAvailable,
-           let url = FileManager.default
-            .containerURL(forSecurityApplicationGroupIdentifier: AppGroup.id)?
-            .appendingPathComponent("GlassSchedule.store") {
-            configuration = ModelConfiguration(schema: schema, url: url)
-        } else {
-            configuration = ModelConfiguration(schema: schema)
-        }
+        // The widget needs only a snapshot, not access to the course and material database.
+        let configuration = ModelConfiguration(schema: schema, groupContainer: .none, cloudKitDatabase: .none)
         do {
             container = try ModelContainer(for: schema, configurations: [configuration])
         } catch {

@@ -432,7 +432,7 @@ enum TimelineScheduleParser {
     }
 
     private static func sanitizeTeacherKeep(_ raw: String) -> String {
-        var t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         let stripped = t.replacingOccurrences(of: "老师|教授", with: "", options: .regularExpression)
         // 「刘老师」剥成「刘」太短，保留原样
         if stripped.count >= 2 { return stripped }

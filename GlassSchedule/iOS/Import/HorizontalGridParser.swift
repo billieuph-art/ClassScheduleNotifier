@@ -184,6 +184,21 @@ enum HorizontalGridParser {
               times.allSatisfy({ $0.1.rect.midX < 0.40 }) else { return nil }
         for i in 1..<days.count where days[i].0 <= days[i-1].0 { return nil }
         var output: [CourseDraft] = []
+        // A repeated title / person / room stack in phone agendas has no
+        // field labels. Require the same structure across multiple cards.
+        func personLine(_ lines: [TextItem]) -> Int? {
+            guard lines.count == 3, isRoomNumber(text(lines[2])),
+                  lines[0].rect.midY < lines[1].rect.midY,
+                  lines[1].rect.midY < lines[2].rect.midY,
+                  abs(lines[0].rect.midX - lines[1].rect.midX) < 0.09 ||
+                    abs(lines[0].rect.minX - lines[1].rect.minX) < 0.06 else { return nil }
+            let person = text(lines[1])
+            guard !OCRCleanup.isShortSubject(person),
+                  person.range(of: #"^(?:[\p{Han}]{2,4}|[가-힣]{2,4}|\p{Lu}[\p{L}.'’\-]+(?:\s+(?:de |van |von |del )?\p{Lu}[\p{L}.'’\-]+){1,4})$"#,
+                               options: .regularExpression) != nil else { return nil }
+            return 1
+        }
+        var stacks = [(Int, Column, [TextItem])]()
         var timedCards = 0
         for (index, day) in days.enumerated() {
             let start = day.1.rect.maxY
@@ -207,10 +222,19 @@ enum HorizontalGridParser {
                 }
                 timedCards += 1
                 let column = Column(x: 0.5, band: 0...1, periods: anchor.0.periods, times: anchor.0.times)
-                if let draft = parseCell(tokens, weekday: day.0, column: column, slots: slots),
-                   !draft.classroom.isEmpty || !draft.teacher.isEmpty {
-                    output.append(draft)
-                }
+                stacks.append((day.0,column,tokens.sorted { $0.rect.midY < $1.rect.midY }))
+            }
+        }
+        let matches = stacks.filter { personLine($0.2) != nil }.count
+        let repeated = matches >= 3 && matches * 4 >= stacks.count * 3
+        for (weekday,column,lines) in stacks {
+            var tokens = lines
+            if repeated, let i = personLine(lines) {
+                tokens[i].text = "教师:" + text(lines[i])
+            }
+            if let draft = parseCell(tokens, weekday: weekday, column: column, slots: slots),
+               !draft.classroom.isEmpty || !draft.teacher.isEmpty {
+                output.append(draft)
             }
         }
         guard Set(output.map(\.weekday)).count >= 2, output.count >= 3,
@@ -491,7 +515,9 @@ enum HorizontalGridParser {
             nameParts.append(line)
         }
 
-        var name = OCRCleanup.sanitizeCourseName(OCRTextJoiner.join(nameParts))
+        let words = nameParts.joined(separator: " ")
+        let preserveWords = words.range(of: #"[\p{Latin}\p{Hangul}]"#, options: .regularExpression) != nil
+        var name = OCRCleanup.sanitizeCourseName(preserveWords ? words : OCRTextJoiner.join(nameParts))
         name = name.replacingOccurrences(of: #"@.+$"#, with: "", options: .regularExpression)
         if teacher.isEmpty, let split = peelTrailingTeacher(from: name) {
             name = split.name

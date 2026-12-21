@@ -4,7 +4,7 @@ cd "$(dirname "$0")/.."
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 swiftc -D IMAGE_TEST -whole-module-optimization -swift-version 5 -o "$tmp/images" \
-  Shared/Core/ScheduleCore.swift \
-  iOS/Import/{CourseDraft,OCRDocument,OCRCleanup,HeuristicParsers,LayoutParsers,HorizontalGridParser,ScheduleImporter,TextExtractor}.swift \
+  Shared/Core/Language.swift Shared/Core/ScheduleCore.swift \
+  iOS/Import/{International,CourseDraft,OCRDocument,OCRCleanup,HeuristicParsers,LayoutParsers,HorizontalGridParser,ScheduleImporter,TextExtractor}.swift \
   Tests/{LiveOCRTestSupport,ImageTests}.swift
 "$tmp/images"

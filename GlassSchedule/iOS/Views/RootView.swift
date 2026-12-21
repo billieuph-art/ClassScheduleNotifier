@@ -1,15 +1,18 @@
 import SwiftUI
 
 struct RootView: View {
+    @State private var selection = 0
+    @Environment(\.locale) private var locale
     @AppStorage("hasOnboarded", store: SharedSettings.defaults) private var hasOnboarded = false
 
     var body: some View {
-        TabView {
-            Tab("今天", systemImage: "sun.max") { TodayView() }
-            Tab("课表", systemImage: "calendar") { WeekView() }
-            Tab("复习资料", systemImage: "photo.stack") { MaterialsView() }
-            Tab("设置", systemImage: "gearshape") { SettingsView() }
+        TabView(selection:$selection) {
+            Tab(L.t("今天"), systemImage: "sun.max", value: 0) { TodayView() }
+            Tab(L.t("课表"), systemImage: "calendar", value: 1) { WeekView() }
+            Tab(L.t("复习资料"), systemImage: "photo.stack", value: 2) { MaterialsView() }
+            Tab(L.t("设置"), systemImage: "gearshape", value: 3) { SettingsView() }
         }
+        .id(locale.identifier)
         .tabBarMinimizeBehavior(.onScrollDown)
         .sheet(isPresented: Binding(get: { !hasOnboarded }, set: { if !$0 { hasOnboarded = true } })) {
             OnboardingView { hasOnboarded = true }
@@ -25,6 +28,7 @@ struct OnboardingView: View {
     var body: some View {
         ZStack {
             GlassBackground()
+            ScrollView {
             VStack(spacing: 24) {
                 Spacer()
                 Image(systemName: "calendar.badge.clock")
@@ -34,10 +38,10 @@ struct OnboardingView: View {
                 Text("Classio").font(.largeTitle.bold())
                 GlassEffectContainer(spacing: 12) {
                     VStack(alignment: .leading, spacing: 12) {
-                        feature("doc.viewfinder", "截图或 PDF 一键导入课表", "Apple 智能自动识别课程、教室、节次")
-                        feature("bell.badge", "上课前 20 分钟提醒", "实时活动在锁屏与灵动岛倒计时")
-                        feature("photo.stack", "上课照片自动归档", "按专业与课程整理成复习资料")
-                        feature("iphone.gen3", "锁屏实时活动", "上课倒计时显示在灵动岛")
+                        feature("doc.viewfinder", L.t("截图或 PDF 一键导入课表"), L.t("在本机识别课程、教室与节次"))
+                        feature("bell.badge", L.t("上课前 20 分钟提醒"), L.t("实时活动在锁屏与灵动岛倒计时"))
+                        feature("photo.stack", L.t("上课照片自动归档"), L.t("授权后按专业与课程整理复习资料"))
+                        feature("iphone.gen3", L.t("锁屏实时活动"), L.t("上课倒计时显示在灵动岛"))
                     }
                 }
                 Spacer()
@@ -45,17 +49,17 @@ struct OnboardingView: View {
                     working = true
                     Task {
                         await NotificationScheduler.shared.requestAuthorization()
-                        _ = await PhotoLibraryService.requestAccess()
                         working = false
                         onFinish()
                     }
                 } label: {
-                    Text(working ? "请稍候…" : "开始使用").font(.headline).frame(maxWidth: .infinity).padding(.vertical, 6)
+                    Text(working ? L.t("请稍候…") : L.t("开始使用")).font(.headline).frame(maxWidth: .infinity).padding(.vertical, 6)
                 }
                 .buttonStyle(.glassProminent)
                 .disabled(working)
             }
             .padding(24)
+            }
         }
     }
 

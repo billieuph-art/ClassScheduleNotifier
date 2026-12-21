@@ -15,23 +15,23 @@ struct CourseDraft: Identifiable, Hashable {
     var isIncluded = true
 
     var periodText: String {
-        guard startPeriod > 0 else { return hasClockTime ? "按截图时间" : "节次未知" }
-        return startPeriod == endPeriod ? "第\(startPeriod)节" : "第\(startPeriod)-\(endPeriod)节"
+        guard startPeriod > 0 else { return hasClockTime ? L.t("按截图时间") : L.t("节次未知") }
+        return startPeriod == endPeriod ? L.t("第{0}节", startPeriod) : L.t("第{0}-{1}节", startPeriod, endPeriod)
     }
 
     var timeText: String {
-        guard endMinutes > startMinutes else { return "时间未知" }
+        guard endMinutes > startMinutes else { return L.t("时间未知") }
         return "\(TimeFormat.string(startMinutes))–\(TimeFormat.string(endMinutes))"
     }
 
     /// 周次类型：空=每周；全奇数=单周；全偶数=双周；否则自定义区间。
     var weekKind: String {
-        if weeks.isEmpty { return "每周" }
+        if weeks.isEmpty { return L.t("每周") }
         let odd = weeks.allSatisfy { $0 % 2 == 1 }
         let even = weeks.allSatisfy { $0 % 2 == 0 }
-        if odd { return "单周" }
-        if even { return "双周" }
-        return "自定义"
+        if odd { return L.t("单周") }
+        if even { return L.t("双周") }
+        return L.t("自定义")
     }
 
     var weekStart: Int? { weeks.min() }
@@ -104,10 +104,10 @@ struct CourseDraft: Identifiable, Hashable {
     }
 
     var reviewBadge: String {
-        if OCRCleanup.looksLikeMergedCourses(name) || OCRCleanup.isBogusCourseName(name) { return "课名可疑" }
-        if !hasClockTime { return "缺节次或时间" }
-        if classroom.isEmpty && teacher.isEmpty { return "缺教室/教师" }
-        return "待确认"
+        if OCRCleanup.looksLikeMergedCourses(name) || OCRCleanup.isBogusCourseName(name) { return L.t("课名可疑") }
+        if !hasClockTime { return L.t("缺节次或时间") }
+        if classroom.isEmpty && teacher.isEmpty { return L.t("缺教室/教师") }
+        return L.t("待确认")
     }
 
     /// 导入后：可疑或缺关键字段默认不勾选，防止静默写入。

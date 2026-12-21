@@ -41,7 +41,7 @@ enum OCRCleanup {
 
     /// 「高等数学（上）×3」或「计算机楼 205 计算机楼 205」→ 单份。
     static func collapseRepeatedPhrase(_ raw: String) -> String {
-        var t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard t.count >= 4 else { return t }
 
         // 「A A」空格分隔的整段重复
@@ -79,7 +79,11 @@ enum OCRCleanup {
         let t = collapseRepeatedPhrase(name)
         if t.count < 10 { return false }
         let parenPairs = t.filter { $0 == "（" || $0 == "(" }.count
-        if parenPairs >= 2 { return true }
+        // The two halves of a bilingual title may repeat the same course level.
+        if parenPairs >= 2 {
+            let translation = #"^[\p{Han}\s]+[(（]([一二三四五六七八九十0-9]+)[)）]\s*\p{Latin}[^()（）]*[(（]\1[)）]$"#
+            if t.range(of: translation, options: .regularExpression) == nil { return true }
+        }
         let markers = ["大学", "高等", "线性", "程序", "思想", "中国", "形势", "离散", "数据", "概率", "体育", "英语", "物理", "数学"]
         let hits = markers.filter { t.contains($0) }.count
         if hits >= 3 && t.count >= 12 { return true }
@@ -91,11 +95,12 @@ enum OCRCleanup {
         var t = collapseRepeatedPhrase(raw)
         // 去掉「1水利工」「3水利工」这类节次数字前缀
         t = t.replacingOccurrences(of: #"^\d{1,2}(?=[\p{Han}])"#, with: "", options: .regularExpression)
-        t = t.replacingOccurrences(of: #"\s+"#, with: "", options: .regularExpression)
+        let separateWords = t.range(of: #"[\p{Latin}\p{Hangul}]"#, options: .regularExpression) != nil
+        t = t.replacingOccurrences(of: #"\s+"#, with: separateWords ? " " : "", options: .regularExpression)
         // “士/土” differ by the length of one stroke; only correct the
         // unambiguous construction term, not occurrences in names/rooms.
         return t.replacingOccurrences(of: "混凝士", with: "混凝土")
-            .replacingOccurrences(of: "測量", with: "测量")
+
     }
 
     static func sanitizeClassroom(_ raw: String) -> String {
@@ -117,11 +122,21 @@ enum OCRCleanup {
     }
 
     /// 像人名、不像课名（王芳 / 张健 / 李明）。
+    static func isShortSubject(_ text: String) -> Bool {
+        // Compact academic titles share the length of an East Asian name.
+        // Keep the person filter for unrelated text and protect academic terminology.
+        if text.range(of: #"^(?:[\p{Han}]{2}[学學]|微?[積积]分|微分|[幾几]何|代[數数]|[統统][計计]|[數数][論论]|[美音]術|[法心物地]理)$"#,
+                      options: .regularExpression) != nil {
+            return true
+        }
+        return ["語文","语文","班會","班会","家政","童軍","童军","公民","輔導","辅导","数学","數學","国語","國語","英語","物理","化学","化學","生物","歴史","歷史","地理","音楽","音樂","美術","体育","體育","理科","社会","情報","経済","法学","수학","영어","과학","물리","국어","화학","음악","미술","역사","체육","PE","IT","AI"].contains(text)
+    }
+
     static func looksLikePersonNameOnly(_ raw: String) -> Bool {
         let t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             .replacingOccurrences(of: "老师|教授", with: "", options: .regularExpression)
         guard t.range(of: #"^[\p{Han}]{2,3}$"#, options: .regularExpression) != nil else { return false }
-        if courseContinuations.contains(t) { return false }
+        if courseContinuations.contains(t) || isShortSubject(t) || t.hasSuffix("語文") || t.hasSuffix("语文") { return false }
         let courseHints = ["大学", "高等", "数学", "英语", "物理", "体育", "程序", "线性", "思想", "中国",
                            "形势", "数据", "概率", "离散", "计算", "创新", "实验", "造价", "水利",
                            "软件", "自习", "课程", "工程", "历史", "道德", "法治", "代数",
@@ -173,7 +188,7 @@ enum OCRCleanup {
         // 纯人名绝不能当课名
         if looksLikePersonNameOnly(t) { return true }
         // 过短残片
-        if t.count <= 2, !["体育", "自习"].contains(t) { return true }
+        if t.count <= 2, !isShortSubject(t), !["体育", "自习"].contains(t) { return true }
         // 超星竖排常见半截课名（无头无尾），不得进确认页
         let halfFragments: Set<String> = [
             "水利工", "程造价", "水利造", "价软件", "程造价软件",
@@ -211,7 +226,7 @@ enum OCRCleanup {
 
     static func isRoomOnlyName(_ t: String) -> Bool {
         let collapsed = collapseRepeatedPhrase(t).replacingOccurrences(of: #"\s+"#, with: "", options: .regularExpression)
-        if collapsed.range(of: #"^(?:[东南西北]?[\p{Han}]{0,8}?(?:楼|馆|教|室|区|院|中心|机房)[\p{Han}A-Za-z0-9\-－—]*\d{0,5}[A-Za-z0-9\-－—]*|体育馆|操场)$"#, options: .regularExpression) != nil {
+        if collapsed.range(of: #"^(?:[东南西北]?[\p{Han}]{0,8}?(?:楼|馆|教(?!育)|室|区|院|中心|机房)[\p{Han}A-Za-z0-9\-－—]*\d{0,5}[A-Za-z0-9\-－—]*|体育馆|操场)$"#, options: .regularExpression) != nil {
             return true
         }
         if collapseRepeatedPhrase(collapsed) != collapsed {

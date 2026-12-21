@@ -12,14 +12,14 @@ settings:
   base:
     SWIFT_VERSION: "5.0"
     MARKETING_VERSION: "2.0"
-    CURRENT_PROJECT_VERSION: "32"
+    CURRENT_PROJECT_VERSION: "37"
     DEVELOPMENT_TEAM: ""
-    CODE_SIGN_STYLE: Automatic
     ENABLE_USER_SCRIPT_SANDBOXING: YES
+    CODE_SIGN_STYLE: Automatic
     LOCALIZATION_PREFERS_STRING_CATALOGS: YES
 
 targets:
-  # 侧载友好：仅 App + 小组件（实时活动需要）。不含 Watch、不含 App Group / 时效通知权限。
+  # App Store 版本包括主应用和用于小组件及实时活动的扩展。
   GlassSchedule:
     type: application
     platform: iOS
@@ -44,7 +44,6 @@ targets:
         NSSupportsLiveActivitiesFrequentUpdates: true
         NSPhotoLibraryUsageDescription: Classio 需要读取照片，按拍摄时间把上课期间拍的板书、PPT 照片归类到对应课程的复习资料中。
         NSPhotoLibraryAddUsageDescription: Classio 会在“照片”中按专业创建文件夹、按课程创建“复习资料”相簿。
-        # 侧载免费证书通常不含 processing；只用 fetch，避免安装被拒
         UIBackgroundModes: [fetch]
         BGTaskSchedulerPermittedIdentifiers:
           - com.billieuphart.glassschedule.refresh
@@ -56,8 +55,7 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.billieuphart.glassschedule
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         TARGETED_DEVICE_FAMILY: "1"
-        # 侧载包不做自动签名，由 CI 做 ad-hoc 签名后再用 Sideloadly 重签
-        CODE_SIGNING_ALLOWED: "NO"
+        CODE_SIGN_ENTITLEMENTS: Signing/Classio.entitlements
     dependencies:
       - target: GlassScheduleWidgets
         embed: true
@@ -81,4 +79,4 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.billieuphart.glassschedule.widgets
         TARGETED_DEVICE_FAMILY: "1"
-        CODE_SIGNING_ALLOWED: "NO"
+        CODE_SIGN_ENTITLEMENTS: Signing/ClassioWidgets.entitlements

@@ -16,6 +16,12 @@ enum LiveOCRCandidateTests {
             print(condition ? "PASS \(message)" : "FAIL \(message)")
             if !condition { failures += 1 }
         }
+        check(!OCRCleanup.looksLikeMergedCourses("法语会话(二) French Conversation (二)"),
+              "bilingual title repeating the same level")
+        check(OCRCleanup.looksLikeMergedCourses("法语会话(二) French Conversation (三)"),
+              "different course levels require review")
+        check(OCRCleanup.looksLikeMergedCourses("写作(一) 阅读(一)"),
+              "neighbouring course titles require review")
         let grid = [
             draft("水利工程造价二", start: 3, end: 4, room: "2313"),
             draft("水利工程造价二", day: 3, start: 1, end: 4, room: "2209"),

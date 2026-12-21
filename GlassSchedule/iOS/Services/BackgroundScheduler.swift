@@ -16,7 +16,9 @@ enum BackgroundScheduler {
         }
         BGTaskScheduler.shared.register(forTaskWithIdentifier: photosID, using: nil) { task in
             let work = Task { @MainActor in
-                await PhotoClassifier.shared.classifyRecent(days: 3, requestAccessIfNeeded: false)
+                if SharedSettings.autoClassifyPhotos {
+                    await PhotoClassifier.shared.classifyRecent(days: 3, requestAccessIfNeeded: false)
+                }
                 schedulePhotos()
                 task.setTaskCompleted(success: true)
             }
@@ -46,7 +48,6 @@ enum BackgroundScheduler {
     @MainActor
     static func schedulePhotos() {
         guard SharedSettings.autoClassifyPhotos else { return }
-        // 侧载免费描述文件通常没有 processing 权限；改用 App Refresh，避免安装失败
         let request = BGAppRefreshTaskRequest(identifier: photosID)
         request.earliestBeginDate = Date.now.addingTimeInterval(2 * 3600)
         try? BGTaskScheduler.shared.submit(request)

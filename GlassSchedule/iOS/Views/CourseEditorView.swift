@@ -40,7 +40,7 @@ struct CourseEditorView: View {
         _endPeriod = State(initialValue: course.endPeriod)
         _start = State(initialValue: SemesterCalendar.date(on: .now, minutes: course.startMinutes))
         _end = State(initialValue: SemesterCalendar.date(on: .now, minutes: course.endMinutes))
-        _weeksText = State(initialValue: course.weeks.isEmpty ? "" : WeeksParser.format(course.weeks))
+        _weeksText = State(initialValue: course.weeks.isEmpty ? "" : course.weeks.map(String.init).joined(separator:","))
         _color = State(initialValue: Color(hex: course.colorHex))
         _notes = State(initialValue: course.notes)
     }
@@ -48,60 +48,60 @@ struct CourseEditorView: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("课程") {
-                    TextField("课程名称", text: $name)
-                    TextField("教室", text: $classroom)
-                    TextField("教师", text: $teacher)
-                    TextField("专业（用于资料归档文件夹）", text: $major)
-                    ColorPicker("颜色", selection: $color, supportsOpacity: false)
+                Section(L.t("课程")) {
+                    TextField(L.t("课程名称"), text: $name)
+                    TextField(L.t("教室"), text: $classroom)
+                    TextField(L.t("教师"), text: $teacher)
+                    TextField(L.t("专业（用于资料归档文件夹）"), text: $major)
+                    ColorPicker(L.t("颜色"), selection: $color, supportsOpacity: false)
                 }
-                Section("时间") {
-                    Picker("星期", selection: $weekday) {
-                        ForEach(1...7, id: \.self) { Text(WeekdayName.full($0)).tag($0) }
+                Section(L.t("时间")) {
+                    Picker(L.t("星期"), selection: $weekday) {
+                        ForEach(1...7, id: \.self) { Text(L.day($0)).tag($0) }
                     }
-                    Picker("开始节次", selection: $startPeriod) {
-                        Text("不设节次（自定义时间）").tag(0)
-                        ForEach(slots) { Text("第\($0.index)节").tag($0.index) }
+                    Picker(L.t("开始节次"), selection: $startPeriod) {
+                        Text(L.t("不设节次（自定义时间）")).tag(0)
+                        ForEach(slots) { Text(L.t("第{0}节", $0.index)).tag($0.index) }
                     }
                     .onChange(of: startPeriod) { _, value in
                         if value == 0 { endPeriod = 0 }
                         else if endPeriod < value { endPeriod = value }
                         applySlotTimes()
                     }
-                    Picker("结束节次", selection: $endPeriod) {
-                        if startPeriod == 0 { Text("不设节次").tag(0) }
-                        else { ForEach(slots.filter { $0.index >= startPeriod }) { Text("第\($0.index)节").tag($0.index) } }
+                    Picker(L.t("结束节次"), selection: $endPeriod) {
+                        if startPeriod == 0 { Text(L.t("不设节次")).tag(0) }
+                        else { ForEach(slots.filter { $0.index >= startPeriod }) { Text(L.t("第{0}节", $0.index)).tag($0.index) } }
                     }
                     .onChange(of: endPeriod) { _, _ in applySlotTimes() }
-                    DatePicker("上课时间", selection: $start, displayedComponents: .hourAndMinute)
-                    DatePicker("下课时间", selection: $end, displayedComponents: .hourAndMinute)
-                    TextField("上课周次，如 1-16 或 1-8,10-16，留空为每周", text: $weeksText)
+                    DatePicker(L.t("上课时间"), selection: $start, displayedComponents: .hourAndMinute)
+                    DatePicker(L.t("下课时间"), selection: $end, displayedComponents: .hourAndMinute)
+                    TextField(L.t("上课周次，如 1-16 或 1-8,10-16，留空为每周"), text: $weeksText)
                 }
-                Section("备注") {
-                    TextField("备注", text: $notes, axis: .vertical)
+                Section(L.t("备注")) {
+                    TextField(L.t("备注"), text: $notes, axis: .vertical)
                 }
                 if course != nil {
                     Section {
-                        Button("删除课程", role: .destructive) { confirmDelete = true }
+                        Button(L.t("删除课程"), role: .destructive) { confirmDelete = true }
                     }
                 }
             }
             .scrollContentBackground(.hidden)
             .background(GlassBackground())
-            .navigationTitle(course == nil ? "添加课程" : "编辑课程")
+            .navigationTitle(course == nil ? L.t("添加课程") : L.t("编辑课程"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("取消", systemImage: "xmark", role: .cancel) { dismiss() }
+                    Button(L.t("取消"), systemImage: "xmark", role: .cancel) { dismiss() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("保存", systemImage: "checkmark", role: .confirm) { save() }
+                    Button(L.t("保存"), systemImage: "checkmark", role: .confirm) { save() }
                         .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
             }
-            .confirmationDialog("确定删除这门课程？已归类的资料记录也会删除（照片本身不受影响）。",
+            .confirmationDialog(L.t("确定删除这门课程？已归类的资料记录也会删除（照片本身不受影响）。"),
                                 isPresented: $confirmDelete, titleVisibility: .visible) {
-                Button("删除", role: .destructive) {
+                Button(L.t("删除"), role: .destructive) {
                     if let course { context.delete(course) }
                     try? context.save()
                     Task { await AppCoordinator.shared.refreshAll() }

@@ -15,10 +15,10 @@ enum ImportError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .unreadable: "无法读取该文件"
-        case .empty: "没有识别到任何文字，请换一张更清晰的截图"
-        case .emptyCalendar: "这个日历没有可导入的课程。请检查事件时间、周次规则和当前学期设置。"
-        case .tooManyPDFPages: "这个 PDF 超过 24 页。请拆成每份不超过 24 页后再导入，避免漏掉后面的课程。"
+        case .unreadable: L.t("无法读取该文件")
+        case .empty: L.t("没有识别到任何文字，请换一张更清晰的截图")
+        case .emptyCalendar: L.t("这个日历没有可导入的课程。请检查事件时间、周次规则和当前学期设置。")
+        case .tooManyPDFPages: L.t("这个 PDF 超过 24 页。请拆成每份不超过 24 页后再导入，避免漏掉后面的课程。")
         }
     }
 }
@@ -65,6 +65,10 @@ enum TextExtractor {
 
     static func extract(cgImage: CGImage) async throws -> ExtractedDocument {
         var items = try await recognize(cgImage, page: 0)
+        if let table = try await ruledWeek(cgImage, seed: items) {return table}
+        if let table = try await schoolTable(cgImage, seed: items) {return table}
+        items = try await refineSchedule(cgImage, items)
+        items = await recoverHeaders(cgImage, items:items)
         // On dense screenshots Vision can drop small text near an
         // edge. Retry overlapping strips and bring their positions back into
         // the original image coordinate system before building the grid.
@@ -648,25 +652,347 @@ enum TextExtractor {
 
     #endif
 
+    /// Re-read only timetables that have clock anchors. The interface language
+    /// is never a hint. Every alternative must have evidence at the same position.
+    private static func refineSchedule(_ image: CGImage, _ initial: [TextItem]) async throws -> [TextItem] {
+        func matches(_ s: String, _ regex: String) -> Bool {
+            s.range(of: regex, options: .regularExpression) != nil
+        }
+        let clocks = initial.filter { matches($0.text, #"^\d{1,2}:\d\d\s*[-–—~]\s*\d{1,2}:\d\d$"#) }
+        guard clocks.count >= 2 else { return initial }
+        let source = initial.map(\.text).joined(separator: "\n")
+        let japanese = matches(source, #"曜日|担当|[ぁ-ゖァ-ヺ]"#)
+        let korean = matches(source, #"[가-힣]"#)
+        let turkish = matches(source, #"(?i)derslik|öğretmen|çarşamba|perşembe|[şğİı]"#)
+        let latin = matches(source, #"\p{Latin}{3,}"#)
+        let chinese = matches(source, #"星期|[周週][一二三四五六日天]|教[师師]"#)
+        let agenda = clocks.count >= 3 && clocks.allSatisfy { $0.rect.midX < 0.4 } &&
+            Set(clocks.map(\.text)).count < clocks.count
+        let height = CGFloat(image.height), width = CGFloat(image.width)
+        var items = initial
+        func day(_ text: String) -> Int? {
+            HorizontalGridParser.explicitDayLabel(International.normalized(text))
+        }
+        func field(_ s: String) -> String? {
+            let text = International.normalized(s)
+            guard text.hasPrefix("教师:") else { return nil }
+            return String(text.dropFirst(3)).trimmingCharacters(in: .whitespaces)
+        }
+        func value(_ s: String) -> String? {
+            guard let colon = s.firstIndex(of: ":") else { return nil }
+            return s[s.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+        }
+        func similar(_ a: CGRect, _ b: CGRect) -> Bool {
+            let overlap = a.intersection(b)
+            return !overlap.isNull && overlap.height > min(a.height,b.height)*0.48 &&
+                overlap.width > min(a.width,b.width)*0.48 && abs(a.midX-b.midX) < max(a.width,b.width)*0.4
+        }
+        func index(_ item: TextItem) -> Int? {
+            items.firstIndex { similar($0.rect,item.rect) }
+        }
+        func scaled(_ factor: Double) -> CGImage? {
+            let w = Int(Double(image.width)*factor), h = Int(Double(image.height)*factor)
+            guard w > 0, h > 0, w <= 4800, h <= 4800,
+                  let ctx = CGContext(data:nil,width:w,height:h,bitsPerComponent:8,bytesPerRow:0,
+                                      space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue)
+            else {return nil}
+            ctx.interpolationQuality = .high
+            ctx.draw(image,in:CGRect(x:0,y:0,width:w,height:h))
+            return ctx.makeImage()
+        }
+        func literal(_ input: CGImage, _ tag: String) async throws -> [TextItem] {
+            try Task.checkCancellation()
+            return (try? await read(input,page:0,codesOnly:false,preference:[tag],auto:false,literal:true)) ?? []
+        }
+        func cropText(_ item: TextItem, _ tag: String) async throws -> String? {
+            let box = item.rect.applying(CGAffineTransform(scaleX:width,y:height))
+            let pad = min(10, max(4,round(box.height/3)))
+            guard let crop = image.cropping(to:box.insetBy(dx:-pad-2,dy:-pad).integral) else {return nil}
+            let local = try await literal(crop,tag)
+            return local.count == 1 ? local[0].text : nil
+        }
+        func fold(_ s: String) -> String {
+            s.folding(options:[.caseInsensitive,.diacriticInsensitive],locale:Locale(identifier:"en_US_POSIX"))
+                .replacingOccurrences(of:"ı",with:"i").replacingOccurrences(of:" ",with:"")
+        }
+        func accentCount(_ s: String) -> Int {
+            s.decomposedStringWithCanonicalMapping.unicodeScalars.filter {
+                CharacterSet.nonBaseCharacters.contains($0) || $0 == "ı"
+            }.count
+        }
+        func richer(_ proposed: String, _ old: String) -> Bool {
+            fold(proposed) == fold(old) && accentCount(proposed) > accentCount(old)
+        }
+        func acceptHeader(_ item: TextItem) {
+            guard day(item.text) != nil, item.text.count >= 2,
+                  item.rect.midX < 0.31 || item.rect.midY < 0.31 else {return}
+            if let i = index(item) {
+                if day(items[i].text) == nil && items[i].text.count <= item.text.count+1 {items[i] = item}
+            } else {items.append(item)}
+        }
+
+        // Read labels and values independently when Vision assigns the
+        // script of an entire line to just one side of its colon.
+        if japanese || korean {
+            let primary = japanese ? "ja-JP" : "ko-KR"
+            let native = try await literal(image,primary)
+            let smaller = japanese ? scaled(0.84) : nil
+            var second = [TextItem]()
+            if let smaller { second = try await literal(smaller,primary) }
+            for token in native + second {
+                acceptHeader(token)
+                if index(token) != nil || token.rect.midX < 0.22 || token.rect.midY < 0.12 {continue}
+                if japanese && matches(token.text,#"^[\p{Han}ぁ-ゖァ-ヺー]{2,}$"#) &&
+                     token.confidence >= 0.5 && day(token.text) == nil {
+                    items.append(token)
+                }
+            }
+            // Some short Japanese subjects contain only kanji. A multilingual
+            // pass can read them as unrelated Chinese characters. Require a
+            // Japanese header and independent confirmation from the line crop.
+            if japanese && matches(source, #"曜日|担当教員"#) {
+                for token in native where matches(token.text, #"^\p{Han}{2,12}$"#) {
+                    guard let i = index(token), items[i].text != token.text,
+                          items[i].text.count == token.text.count,
+                          matches(items[i].text, #"^\p{Han}+$"#),
+                          day(items[i].text) == nil, day(token.text) == nil,
+                          try await cropText(token, primary) == token.text else { continue }
+                    items[i] = token
+                }
+            }
+            let teachers = items.compactMap { field($0.text) }
+            let roomCount = items.filter { International.normalized($0.text).hasPrefix("教室:") }.count
+            let suspect = teachers.contains { matches($0,#"[\d*#]|^[A-Z]{1,2}$"#) }
+            if roomCount > teachers.count || suspect {
+                let foreign = try await literal(image,japanese ? "ko-KR" : "ja-JP")
+                let pattern = japanese ? #"^[가-힣]{2,5}$"# : #"^[\p{Han}ぁ-ゖァ-ヺ]{2,6}$"#
+                for token in foreign {
+                    guard let name=value(token.text), matches(name,pattern) else {continue}
+                    let hasLabel = field(token.text) != nil ||
+                        (native + second).contains { similar($0.rect,token.rect) && field($0.text) != nil }
+                    guard hasLabel else {continue}
+                    var corrected = token
+                    corrected.text = "教师:" + name
+                    if let i=index(token) {
+                        guard let previous=field(items[i].text),
+                              matches(previous,#"[\d*#]|^[A-Z]{1,2}$"#) else {continue}
+                        items[i] = corrected
+                    } else {items.append(corrected)}
+                }
+            }
+        }
+        if chinese && !japanese && items.filter({International.normalized($0.text).hasPrefix("教室:")}).count > items.filter({field($0.text) != nil}).count {
+            for token in try await literal(image,"zh-Hans") where index(token)==nil {
+                guard let name = field(token.text) else { continue }
+                if matches(name,#"^\p{Han}{2,5}$"#),
+                   let local = try await cropText(token,"zh-Hans"), field(local)==name {
+                    items.append(token)
+                } else if matches(name,#"^[\p{Latin} .’'-]{3,}$"#),
+                          let local = try await cropText(token,"fr-FR"),
+                          let spelling = value(local), fold(spelling) == fold(name) {
+                    var restored = token
+                    restored.text = "教师:" + (richer(spelling,name) ? spelling : name)
+                    items.append(restored)
+                }
+            }
+        }
+        if latin {
+            let tag = turkish ? "tr-TR" : "fr-FR"
+            let base = try await literal(image,tag)
+            var passes = [base]
+            if turkish || matches(source,#"[çÇğĞşŞİı]"#) {
+                // Small dots above capital letters can disappear on a narrow
+                // agenda. Enlarge it before comparing accented variants.
+                if let alternate = scaled(agenda ? 1.6 : 0.84) {
+                    passes.append(try await literal(alternate,tag))
+                }
+            }
+            for pass in passes {
+                for token in pass where matches(token.text,#"\p{Latin}{2,}"#) {
+                    acceptHeader(token)
+                    if let i = index(token) {
+                        let old = items[i].text
+                        if let previous = field(old), let next=value(token.text), richer(next,previous) {
+                            items[i].text = "教师:" + next
+                        } else if richer(token.text,old) {
+                            items[i].text=token.text
+                        } else if !token.text.contains(":"), token.confidence >= 0.5,
+                                  token.text.count == old.count+1,
+                                  token.text.replacingOccurrences(of:#"(\p{L})\1"#,with:"$1",options:.regularExpression)==old {
+                            items[i].text=token.text
+                        }
+                    } else if token.confidence >= 0.5 && token.rect.midX > 0.25 &&
+                        matches(token.text,#"^\p{Lu}[\p{Latin} '\-]{2,}$"#) &&
+                        !initial.contains(where:{$0.rect.intersects(token.rect)}) {
+                        items.append(token)
+                    }
+                }
+            }
+            // An adjacent grid line can look like one trailing letter. Only
+            // remove it if an enlarged page and a separate crop both agree.
+            if !turkish && matches(source, #"(?i)professeur|semaines?|lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche"#),
+               let larger = scaled(1.25) {
+                for token in try await literal(larger, tag) where matches(token.text, #"^\p{Lu}[\p{Latin} '-]{3,}$"#) {
+                    guard let i = index(token), items[i].text.count == token.text.count + 1,
+                          items[i].text.dropLast() == token.text, items[i].text.last?.isLetter == true,
+                          try await cropText(items[i], tag) == token.text else { continue }
+                    items[i] = token
+                }
+            }
+            if agenda && turkish {
+                for token in base where matches(token.text,#"^(?:[IOUCGS]\p{Ll}|[A-Z]\p{Ll}+ [A-Z])"#) {
+                    guard let local=try await cropText(token,tag) else {continue}
+                    if day(local) != nil {
+                        var label=token;label.text=local;acceptHeader(label)
+                    } else if let i=index(token) {
+                        let old=items[i].text
+                        if richer(local,old) ||
+                            (fold(local).replacingOccurrences(of:"i",with:"l") == fold(old).replacingOccurrences(of:"i",with:"l")
+                             && accentCount(local)>=accentCount(old) && local.filter({$0=="i"}).count > old.filter({$0=="i"}).count) { items[i].text=local }
+                    }
+                }
+            }
+        }
+        return OCRCleanup.dedupeItems(items)
+    }
+
+    // Read the header separately when the script of the labels differs from the body.
+    private static func recoverHeaders(_ image:CGImage, items:[TextItem]) async -> [TextItem] {
+        func day(_ s:String) -> Int? {
+            let label = International.normalized(s)
+            guard label.range(of:#"^(星期|周)[一二三四五六日天]$"#,options:.regularExpression) != nil else {return nil}
+            return WeekdayName.detect(in:label)
+        }
+        let existing = items.filter { $0.rect.midY < 0.3 && day($0.text) != nil }
+        guard items.filter({day($0.text) != nil}).count < 2, items.contains(where: {
+            $0.text.range(of:#"\d{1,2}:\d\d"#,options:.regularExpression) != nil
+        }) else { return items }
+        for portion in [0.20,0.30,0.40] {
+            let h = max(1,Int(Double(image.height)*portion))
+            guard let crop = image.cropping(to:CGRect(x:0,y:0,width:image.width,height:h)) else { return items }
+            let scale=CGFloat(h)/CGFloat(image.height)
+            for tags in [["ko-KR","en-US"],["zh-Hans","en-US"],["ja-JP","en-US"],["fr-FR","es-ES","tr-TR","en-US"]] {
+                guard let tokens=try? await read(crop,page:0,codesOnly:false,preference:tags,auto:false) else { continue }
+                let valid=tokens.filter{day($0.text) != nil && $0.text.count>=2}
+                for row in LayoutRows.group(valid) where Set(row.compactMap{day($0.text)}).count>=2 {
+                    let matched=row.map{ item -> TextItem in
+                        var copy=item
+                        copy.rect.origin.y *= scale
+                        copy.rect.size.height *= scale
+                        return copy
+                    }
+                    guard existing.allSatisfy({ old in matched.contains{day($0.text)==day(old.text) && abs($0.rect.midX-old.rect.midX)<0.04} }) else {continue}
+                    return items.filter { item in !matched.contains { $0.rect.intersects(item.rect) } } + matched
+                }
+            }
+        }
+        return items
+    }
+
+    static func recognizeStudy(_ image:CGImage) async throws -> [TextItem] {
+        var items = try await recognize(image,page:0)
+        // A secondary script may be entirely absent from the multilingual pass.
+        // Require an isolated line and a second reading of the cropped source.
+        for (tag,pattern) in [("ko-KR",#"[가-힣]{2,}"#),("ja-JP",#"[ぁ-ゖァ-ヺ]"#),("zh-Hant",#"\p{Han}{2,}"#),("en-US",#"[A-Za-z]{3,}"#)] {
+            try Task.checkCancellation()
+            guard let other = try? await read(image,page:0,codesOnly:false,preference:[tag],auto:false) else { continue }
+            for alt in other where alt.text.range(of:pattern,options:.regularExpression) != nil &&
+                !items.contains(where:{$0.rect.intersects(alt.rect)}) {
+                let r=alt.rect.applying(CGAffineTransform(scaleX:CGFloat(image.width),y:CGFloat(image.height)))
+                guard let crop=image.cropping(to:r.insetBy(dx:-6,dy:-6).integral),
+                      let seen=try? await read(crop,page:0,codesOnly:false,preference:[tag,"en-US"],auto:false) else {continue}
+                func compact(_ s:String)->String {s.filter{$0.isLetter || $0.isNumber}}
+                if compact(seen.map(\.text).joined())==compact(alt.text) { items.append(alt) }
+            }
+        }
+        return OCRCleanup.dedupeItems(items)
+    }
+
     static func recognize(_ cgImage: CGImage, page: Int, codesOnly: Bool = false) async throws -> [TextItem] {
+        let languages = ["zh-Hans","en-US","zh-Hant","ja-JP","ko-KR","fr-FR","es-ES","tr-TR"]
+        var items = try await read(cgImage, page:page, codesOnly:codesOnly, preference:languages, auto:true)
+        guard !codesOnly else { return items }
+        func matches(_ s:String,_ pattern:String) -> Bool {
+            s.range(of:pattern,options:.regularExpression) != nil
+        }
+        // Chinese recognition can leave gaps exactly where Japanese particles occur.
+        let kana = #"[ぁ-ゖァ-ヺ]"#
+        let chineseGrid = items.filter { matches($0.text,#"^(?:星期|周)[一二三四五六日天]"#) }.count >= 2
+        if (chineseGrid || items.contains(where: { matches($0.text,#"^[=＝]@"#) })),
+           !items.contains(where: { matches($0.text,#"[ぁ-ゖァ-ヺ가-힣À-ž]|[A-Za-z]{3,}|週|課|師|學|樓|節"#) }),
+           let focused = try? await read(cgImage,page:page,codesOnly:false,preference:["zh-Hans","en-US"],auto:false),
+           focused.count >= items.count * 9 / 10, !focused.isEmpty {
+            return focused
+        }
+        let retry = items.contains { matches($0.text, kana) || $0.text.contains("曜日") ||
+            matches($0.text, #"\p{Han}\s+\p{Han}.*\s+\p{Han}"#) }
+        if retry, let other = try? await read(cgImage,page:page,codesOnly:false,preference:["ja-JP","en-US"],auto:false) {
+            for alt in other where matches(alt.text,kana) || alt.text.contains("曜日") {
+                func overlap(_ rect:CGRect)->CGFloat {let r=rect.intersection(alt.rect);return r.width*r.height}
+                guard let i = items.indices.max(by:{overlap(items[$0].rect) < overlap(items[$1].rect)}),
+                      items[i].rect.intersection(alt.rect).height > alt.rect.height*0.5,
+                      items[i].rect.intersection(alt.rect).width > alt.rect.width*0.55 else {continue}
+                let old=items[i].text
+                func han(_ s:String)->String {s.replacingOccurrences(of:#"[^\p{Han}]"#,with:"",options:.regularExpression)}
+                let base = han(old)
+                if (alt.text.contains("曜日") && International.lookup[alt.text] != nil && International.lookup[old] == nil)
+                    || (!base.isEmpty && base==han(alt.text) && !matches(old,kana)) {
+                    items[i]=alt
+                }
+            }
+        }
+        // Reconcile inconsistent word breaks only within identical Hangul strings on this page.
+        var spellings=[String:String]()
+        var variants=items
+        if items.contains(where:{ matches($0.text,#"^[가-힣]{4,}$"#) }),
+           let other=try? await read(cgImage,page:page,codesOnly:false,preference:["ko-KR","en-US"],auto:false) {
+            var checked = Set<String>()
+            for token in items where matches(token.text,#"^[가-힣]{4,}$"#) && checked.insert(token.text).inserted {
+                let r = token.rect.applying(CGAffineTransform(scaleX:CGFloat(cgImage.width),y:CGFloat(cgImage.height)))
+                guard let crop=cgImage.cropping(to:r.insetBy(dx:-15,dy:-10).integral),
+                      let words=try? await read(crop,page:page,codesOnly:false,preference:["ko-KR"],auto:false) else {continue}
+                variants += words
+            }
+            variants+=other
+        }
+        for item in variants where matches(item.text,#"^[가-힣 ]+$"#) {
+            let key=item.text.filter{!$0.isWhitespace}
+            if item.text.count > (spellings[key]?.count ?? 0) {spellings[key]=item.text}
+        }
+        for i in items.indices {
+            if let better=spellings[items[i].text.filter{!$0.isWhitespace}] {items[i].text=better}
+        }
+        return items
+    }
+
+    private static func read(_ cgImage:CGImage,page:Int,codesOnly:Bool,preference:[String],auto:Bool,literal:Bool = false,tableMode:Bool = false) async throws -> [TextItem] {
         var request = RecognizeTextRequest()
         request.recognitionLevel = .accurate
-        request.usesLanguageCorrection = !codesOnly
-        request.recognitionLanguages = codesOnly ? [Locale.Language(identifier: "en-US")] : [Locale.Language(identifier: "zh-Hans"), Locale.Language(identifier: "en-US")]
+        request.usesLanguageCorrection = !codesOnly && !literal
+        let supported = request.supportedRecognitionLanguages
+        var selected = [Locale.Language]()
+        for tag in codesOnly ? ["en-US"] : preference {
+            let target = Locale.Language(identifier: tag)
+            if let found = supported.first(where: { $0.languageCode == target.languageCode && $0.script == target.script }),
+               !selected.contains(found) { selected.append(found) }
+        }
+        if !selected.isEmpty { request.recognitionLanguages = selected }
+        request.automaticallyDetectsLanguage = !codesOnly && auto
         let observations = try await request.perform(on: cgImage)
         let raw: [TextItem] = observations.compactMap { observation in
             guard let candidate = observation.topCandidates(1).first else { return nil }
             let confidence = candidate.confidence
             // 过低置信度易产生串字，丢掉
-            if confidence < 0.35 { return nil }
+            if !literal && !tableMode && confidence < 0.35 { return nil }
             let box = observation.boundingBox.cgRect
             // Vision 的原点在左下角，转换为左上角便于按行排序。
             let rect = CGRect(x: box.minX, y: 1 - box.maxY, width: box.width, height: box.height)
             let text = candidate.string
                 .replacingOccurrences(of: "：", with: ":")
-                .applyingTransform(.fullwidthToHalfwidth, reverse: false) ?? candidate.string
+                .folding(options:.widthInsensitive,locale:nil)
             return TextItem(text: text, rect: rect, page: page, confidence: confidence)
         }
+        if tableMode {return raw}
         return OCRCleanup.dedupeItems(raw)
     }
 
@@ -699,3 +1025,887 @@ extension UIImage {
     }
 }
 #endif
+
+// A ruled school timetable differs from a feed of cards. The boundaries, not
+// the height of the text, say which bells a multi-period class spans.
+private struct SchoolRules {
+  let w: Int, h: Int
+  let gray: [UInt8]
+  let across: [CGFloat]
+  let down: [CGFloat]
+
+  init?(_ image: CGImage) {
+    let width = image.width
+    let height = image.height
+    guard width >= 460, height >= 260, width <= 8000, height <= 8000,
+      width * height <= 24_000_000
+    else { return nil }
+    var data = [UInt8](repeating: 255, count: width * height)
+    let ok = data.withUnsafeMutableBytes { storage -> Bool in
+      guard
+        let ctx = CGContext(
+          data: storage.baseAddress, width: width, height: height,
+          bitsPerComponent: 8, bytesPerRow: width, space: CGColorSpaceCreateDeviceGray(),
+          bitmapInfo: CGImageAlphaInfo.none.rawValue)
+      else { return false }
+      ctx.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+      return true
+    }
+    guard ok else { return nil }
+    w = width
+    h = height
+    gray = data
+    func bands(_ horizontal: Bool) -> [CGFloat] {
+      let size = horizontal ? height : width
+      let other = horizontal ? width : height
+      let offset = horizontal ? width : 1
+      let pad = min(14, max(5, size / 180))
+      var hits = [Int]()
+      for i in pad..<(size - pad) {
+        var count = 0
+        for j in stride(from: 0, to: other, by: max(1, other / 400)) {
+          let p = horizontal ? i * width + j : j * width + i
+          let v = Int(data[p])
+          if v < 205 && Int(data[p - pad * offset]) > v + 28 && Int(data[p + pad * offset]) > v + 28
+          {
+            count += 1
+          }
+        }
+        if count * max(1, other / 400) * 100 >= other * (horizontal ? 23 : 18) { hits.append(i) }
+      }
+      var result = [CGFloat]()
+      var i = 0
+      while i < hits.count {
+        let first = hits[i]
+        while i + 1 < hits.count && hits[i + 1] - hits[i] <= max(3, size / 350) { i += 1 }
+        result.append(CGFloat(first + hits[i]) / CGFloat(2 * size))
+        i += 1
+      }
+      return result
+    }
+    across = bands(true)
+    down = bands(false)
+  }
+
+  func hasColumnLine(_ x: CGFloat, from start: CGFloat, to end: CGFloat) -> Bool {
+    let y1 = Int(start * CGFloat(h))
+    let y2 = Int(end * CGFloat(h))
+    guard y1 >= 0, y2 <= h, y2 > y1 else { return false }
+    let mid = Int(x * CGFloat(w))
+    for col in (mid - 4)...(mid + 4) where col >= 0 && col < w {
+      var dark = 0
+      for y in y1..<y2 where gray[y * w + col] < 170 { dark += 1 }
+      if dark * 4 > (y2 - y1) * 3 { return true }
+    }
+    return false
+  }
+
+  func separator(_ y: CGFloat, _ l: CGFloat, _ r: CGFloat, tolerance: CGFloat) -> Bool {
+    let top = max(5, Int((y - tolerance) * CGFloat(h)))
+    let bottom = min(h - 6, Int((y + tolerance) * CGFloat(h)))
+    let left = max(0, Int((l + (r - l) * 0.06) * CGFloat(w)))
+    let right = min(w, Int((r - (r - l) * 0.06) * CGFloat(w)))
+    guard top <= bottom, right > left else { return false }
+    for j in top...bottom {
+      var count = 0
+      for x in left..<right {
+        let p = j * w + x
+        if gray[p] < 192 && Int(gray[p]) + 20 < max(Int(gray[p - 5 * w]), Int(gray[p + 5 * w])) {
+          count += 1
+        }
+      }
+      if count * 10 > (right - left) * 8 { return true }
+    }
+    return false
+  }
+}
+
+extension TextExtractor {
+  fileprivate struct Bell {
+    var y: CGFloat
+    var start, end: Int
+    var period = 0
+  }
+
+  fileprivate static func schoolTable(_ image: CGImage, seed: [TextItem]) async throws
+    -> ExtractedDocument?
+  {
+    let source = seed.map(\.text).joined(separator: "\n")
+    func has(_ text: String, _ regex: String) -> Bool {
+      text.range(of: regex, options: .regularExpression) != nil
+    }
+    guard seed.count >= 12, !has(source, #"@|＠"#),
+      !seed.contains(where: { has($0.text, #"^(?:教师|教師|Teacher|教室|담당교수|担当教員):"#) })
+    else { return nil }
+    let tag: String
+    if has(source, #"(?i)week\s*\d+\s*[-–]\s*\d+"#) && has(source, #"星期|第\d+节"#) {
+      tag = "en-US"
+    } else if has(source, #"(?i)pazartes[iİ]|perşembe|salı|çarşamba|sınıf|cuma"#) {
+      tag = "tr-TR"
+    } else if has(source, #"(?i)lunes|viernes|miércoles"#) {
+      tag = "es-ES"
+    } else if has(source, #"(?i)lundi|vendredi|mercredi"#) {
+      tag = "fr-FR"
+    } else if has(source, #"교수|시간|요일|[가-힣]{3,}"#) {
+      tag = "ko-KR"
+    } else if has(source, #"[ァ-ヺぁ-ゖ]|[月火水木金]\s*(?:Mon|Tue|Wed|Thu|Fri)|Japanese|[月火水木金]曜"#) {
+      tag = "ja-JP"
+    } else if has(source, #"星期|週[一二三四五]"#) && has(source, #"[學國語導體數節]"#) {
+      tag = "zh-Hant"
+    } else if has(source, #"(?i)lesson\s*\d+|monday|friday"#) {
+      tag = "en-US"
+    } else {
+      return nil
+    }
+    guard let grid = SchoolRules(image), grid.down.count >= 5, grid.across.count >= 4 else {
+      return nil
+    }
+    try Task.checkCancellation()
+    let native =
+      (try? await read(
+        image, page: 0, codesOnly: false, preference: [tag], auto: false, tableMode: true)) ?? []
+    guard native.count > 10 else { return nil }
+    func day(_ s: String) -> Int? {
+      for word in s.split(whereSeparator: { $0.isWhitespace || $0 == "." }) {
+        let v = String(word)
+        if let d = International.lookup[
+          v.folding(
+            options: [.caseInsensitive, .diacriticInsensitive],
+            locale: Locale(identifier: "en_US_POSIX")
+          ).replacingOccurrences(of: "ı", with: "i")]
+        {
+          return d
+        }
+        if v.hasPrefix("星期"), let c = v.last, let d = Array("一二三四五六日").firstIndex(of: c) {
+          return d + 1
+        }
+      }
+      let latin = s.split(whereSeparator: { !$0.isASCII || !$0.isLetter })
+      for word in latin where word.count >= 5 {
+        if let n = International.lookup[word.lowercased()] { return n }
+      }
+      return nil
+    }
+    func times(_ s: String) -> [Int] {
+      let str = s as NSString
+      return clockPattern.matches(in: s, range: NSRange(location: 0, length: str.length)).compactMap
+      { m in
+        guard let h = Int(str.substring(with: m.range(at: 1))),
+          let n = Int(str.substring(with: m.range(at: 2))), h < 24, n < 60
+        else { return nil }
+        return 60 * h + n
+      }
+    }
+    func inBox(_ box: CGRect) -> [TextItem] {
+      native.filter { box.contains(CGPoint(x: $0.rect.midX, y: $0.rect.midY)) }
+    }
+    func lines(_ items: [TextItem]) -> [String] {
+      LayoutRows.group(items).map { $0.map(\.text).joined(separator: " ") }
+    }
+    func reread(_ box: CGRect) async throws -> [String] {
+      let pixels = box.applying(
+        CGAffineTransform(scaleX: CGFloat(image.width), y: CGFloat(image.height)))
+      guard let crop = image.cropping(to: pixels.insetBy(dx: 3, dy: 3).integral) else { return [] }
+      try Task.checkCancellation()
+      let recognized =
+        (try? await read(
+          crop, page: 0, codesOnly: false, preference: [tag], auto: false, literal: false)) ?? []
+      return lines(recognized)
+    }
+    var rows = [CourseDraft]()
+    var skipped = false
+    var retries = 0
+    var teacherRects = [Int: CGRect]()
+    let vertical = native.filter { $0.rect.midX < 0.25 && day($0.text) != nil }
+    if vertical.count >= 4 && has(source, #"(?i)week\s*\d+"#) {
+      // Day names down the side, individual bell ranges across the top.
+      // Only join adjacent periods where the divider stops below the heading.
+      let labels = seed.filter { $0.rect.midY < 0.23 && has($0.text, #"^第\d+节$"#) }.sorted {
+        $0.rect.midX < $1.rect.midX
+      }
+      guard let start = labels.first, labels.count >= 4 else { return nil }
+      let header = native.filter {
+        $0.rect.midY > start.rect.midY && $0.rect.midY < start.rect.midY + 0.073
+          && times($0.text).count >= 2
+      }.sorted { $0.rect.midX < $1.rect.midX }
+      let clocks = header.flatMap { times($0.text) }
+      guard
+        labels.enumerated().allSatisfy({ Int($0.element.text.filter(\.isNumber)) == $0.offset + 1 }
+        ),
+        zip(clocks, clocks.dropFirst()).allSatisfy({ $0 <= $1 })
+      else { return nil }
+      guard clocks.count >= labels.count * 2 else { return nil }
+      var seen = Set<Int>()
+      for item in vertical {
+        guard let d = day(item.text), seen.insert(d).inserted,
+          let top = grid.across.last(where: { $0 < item.rect.midY }),
+          let bottom = grid.across.first(where: { $0 > item.rect.midY })
+        else { continue }
+        let cols = grid.down.filter {
+          $0 > item.rect.midX && $0 < 0.99 && grid.hasColumnLine($0, from: top, to: bottom)
+        }
+        for (l, r) in zip(cols, cols.dropFirst()) {
+          let idx = labels.indices.filter { labels[$0].rect.midX > l && labels[$0].rect.midX < r }
+          guard let first = idx.first, let last = idx.last else { continue }
+          let cell = CGRect(x: l, y: top, width: r - l, height: bottom - top)
+          let parts = lines(inBox(cell))
+          guard !parts.isEmpty else { continue }
+          var courses = splitWeeks(
+            parts, day: d, start: clocks[2 * first], end: clocks[2 * last + 1])
+          if retries < 20
+            && (courses.isEmpty
+              || courses.contains(where: {
+                $0.teacher.first?.isLowercase == true || $0.classroom.filter(\.isNumber).count < 3
+              }))
+          {
+            retries += 1
+            let local = try await reread(cell)
+            let corrected = splitWeeks(
+              local, day: d, start: clocks[2 * first], end: clocks[2 * last + 1])
+            if !corrected.isEmpty && corrected.count >= courses.count { courses = corrected }
+          }
+          if courses.isEmpty { skipped = true }
+          rows += courses
+        }
+      }
+    } else {
+      let candidates = native.filter { $0.rect.midY < 0.32 && day($0.text) != nil }
+      guard let headings = LayoutRows.group(candidates).first(where: { $0.count >= 4 }),
+        headings.count <= 7
+      else { return nil }
+      let days = headings.compactMap { day($0.text) }
+      guard days.count == headings.count, Set(days).count == days.count, days == days.sorted()
+      else { return nil }
+      let centers = headings.map { $0.rect.midX }
+      let step = (centers.last! - centers[0]) / CGFloat(centers.count - 1)
+      let head = headings[0].rect.midY
+      let ideal = (0...days.count).map { centers[0] + (CGFloat($0) - 0.5) * step }
+      let edges = ideal.map { x -> CGFloat in
+        if x > 0.982 && x < 1.018 { return 1 }
+        return grid.down.min(by: { abs($0 - x) < abs($1 - x) }) ?? x
+      }
+      guard zip(ideal, edges).allSatisfy({ abs($0 - $1) < step * 0.19 }), edges[0] > 0.03 else {
+        return nil
+      }
+      let side = native.filter { $0.rect.midX < edges[0] && $0.rect.midY > head }.sorted {
+        $0.rect.midY < $1.rect.midY
+      }
+      let anchors = side.filter { !times($0.text).isEmpty }
+      var bells = [Bell]()
+      let french =
+        tag == "fr-FR" && anchors.count >= 5
+        && anchors.allSatisfy { times($0.text).count == 1 && $0.text.contains("h") }
+      if french {
+        for (a, b) in zip(anchors, anchors.dropFirst()) {
+          bells.append(
+            Bell(y: (a.rect.midY + b.rect.midY) / 2, start: times(a.text)[0], end: times(b.text)[0])
+          )
+        }
+      } else {
+        var i = 0
+        while i < anchors.count {
+          let item = anchors[i]
+          let t = times(item.text)
+          if t.count == 2 {
+            bells.append(Bell(y: item.rect.midY, start: t[0], end: t[1]))
+          } else if t.count == 1, i + 1 < anchors.count, times(anchors[i + 1].text).count == 1 {
+            let next = anchors[i + 1]
+            bells.append(
+              Bell(y: (item.rect.midY + next.rect.midY) / 2, start: t[0], end: times(next.text)[0]))
+            i += 1
+          }
+          i += 1
+        }
+        if bells.isEmpty {
+          for token in side where has(token.text, #"(?i)^lesson\s*\d+$"#) {
+            guard let n = Int(token.text.filter(\.isNumber)), n > 0, n <= 30 else { continue }
+            bells.append(Bell(y: token.rect.midY, start: 0, end: 0, period: n))
+          }
+        }
+      }
+      guard bells.count >= 3, bells.count <= 32,
+        bells.allSatisfy({ $0.period > 0 || ($0.end > $0.start && $0.end - $0.start <= 240) })
+      else { return nil }
+      var bounds = [CGFloat]()
+      for i in 0...bells.count {
+        let lo = i == 0 ? head : bells[i - 1].y
+        let hi = i == bells.count ? min(1, lo + (lo - bells[i - 2].y) * 1.2) : bells[i].y
+        let y = french ? anchors[i].rect.midY : (lo + hi) / 2
+        let choices = grid.across.filter { $0 > lo && $0 < hi }
+        bounds.append(choices.min(by: { abs($0 - y) < abs($1 - y) }) ?? y)
+      }
+      for col in days.indices {
+        let l = edges[col]
+        let r = edges[col + 1]
+        var i = 0
+        while i < bells.count {
+          let first = i
+          if tag == "ja-JP" || tag == "ko-KR" || french {
+            while i + 1 < bells.count && bells[i + 1].start >= bells[i].end
+              && bells[i + 1].start - bells[i].end <= 30
+              && (!french
+                || (i == first && bells[i].end - bells[i].start > 30
+                  && bells[i + 1].end - bells[i + 1].start > 30
+                  && inBox(
+                    CGRect(x: l, y: bounds[i], width: r - l, height: bounds[i + 1] - bounds[i])
+                  ).count == 1
+                  && inBox(
+                    CGRect(
+                      x: l, y: bounds[i + 1], width: r - l, height: bounds[i + 2] - bounds[i + 1])
+                  ).count == 1))
+              && !grid.separator(
+                bounds[i + 1], l, r, tolerance: (bells[i + 1].y - bells[i].y) * 0.28)
+            { i += 1 }
+          }
+          let last = i
+          i += 1
+          var top = bounds[first]
+          var bottom = bounds[last + 1]
+          if bells[first].period > 0 {
+            top = grid.across.last(where: { $0 < bells[first].y }) ?? top
+            bottom = grid.across.first(where: { $0 > bells[last].y }) ?? bottom
+          }
+          let box = CGRect(x: l, y: top, width: r - l, height: bottom - top)
+          let tokens = inBox(box)
+          var parts = lines(tokens)
+          let crossing = native.contains { t in
+            t.rect.midY > top && t.rect.midY < bottom && t.rect.intersects(box)
+              && t.rect.width > box.width * 1.05
+          }
+          if parts.isEmpty && !crossing { continue }
+          if has(
+            parts.joined(separator: " "),
+            #"(?i)récréation|pause méridienne|午休|升旗|早讀|\(op\.|\[op\.|semestre|lecture\b"#)
+          {
+            skipped = true
+            continue
+          }
+          // On a boundary-labelled axis an intermediate time may
+          // cut through a partial lesson. Both outside edges of the
+          // proposed span must actually exist in this weekday column.
+          // A labelled break shared across columns also establishes
+          // the boundary when the rule fades out over an empty cell.
+          func isBreak(_ slot: Int) -> Bool {
+            guard bells.indices.contains(slot) else { return false }
+            return native.filter {
+              $0.rect.midY > bounds[slot] && $0.rect.midY < bounds[slot + 1]
+                && has($0.text, #"(?i)récréation|pause méridienne"#)
+            }.count >= 2
+          }
+          if french
+            && ((!grid.separator(top, l, r, tolerance: 0.009) && !isBreak(first - 1))
+              || (!grid.separator(bottom, l, r, tolerance: 0.009) && !isBreak(last + 1)))
+          {
+            skipped = true
+            continue
+          }
+          if french && first == last && tokens.allSatisfy({ $0.rect.midY > box.midY }) {
+            skipped = true
+            continue
+          }
+          if french
+            && (parts.count != 2
+              || abs((tokens.first?.rect.midX ?? 0) - box.midX) > box.width * 0.19)
+          {
+            skipped = true
+            continue
+          }
+          if retries < 36
+            && (crossing || tag == "es-ES" || tag == "ko-KR" || tag == "zh-Hant" || french
+              || (tag == "tr-TR" && parts.joined().contains(where: { "ICSGUO".contains($0) })))
+          {
+            retries += 1
+            let local = try await reread(box)
+            if !local.isEmpty {
+              if tag == "tr-TR" {
+                func base(_ v: String) -> String {
+                  v.folding(
+                    options: [.diacriticInsensitive, .caseInsensitive],
+                    locale: Locale(identifier: "en_US_POSIX")
+                  ).filter { !$0.isWhitespace }
+                }
+                let a = local.joined()
+                let b = parts.joined()
+                if base(a) == base(b)
+                  && a.decomposedStringWithCanonicalMapping.unicodeScalars.count - a.count > b
+                    .decomposedStringWithCanonicalMapping.unicodeScalars.count - b.count
+                {
+                  parts = local
+                }
+              } else if crossing
+                || (tag == "es-ES" && local.count == 2 && local.last!.contains("Aula"))
+                || (french && local.count == 2 && local[1].hasPrefix("("))
+                || (tag == "ko-KR" && local.count == parts.count)
+                || (tag == "zh-Hant" && local.count == 2 && has(local[1], #"^\p{Han}{2,4}$"#)
+                  && local[0].count == parts[0].count && !local[0].contains(" "))
+              {
+                parts = local
+              }
+            }
+          }
+          guard
+            let draft = schoolCell(
+              parts, tag: tag, day: days[col], first: bells[first], last: bells[last])
+          else {
+            skipped = true
+            continue
+          }
+          if tag == "zh-Hant", let token = tokens.max(by: { $0.rect.midY < $1.rect.midY }) {
+            teacherRects[rows.count] = token.rect
+          }
+          rows.append(draft)
+
+        }
+      }
+    }
+    guard rows.count >= 4, Set(rows.map(\.weekday)).count >= 3 else { return nil }
+    // Compare OCR variants only within repeated, otherwise identical
+    // cells. Never supply a missing name from another class.
+    if tag == "es-ES" || tag == "zh-Hant" {
+      for i in rows.indices {
+        let original = rows[i].teacher
+        guard !original.isEmpty else { continue }
+        let names = rows.filter { $0.name == rows[i].name && $0.classroom == rows[i].classroom }
+          .map(\.teacher)
+        let votes = Dictionary(grouping: names, by: { $0 }).mapValues(\.count)
+        guard let best = votes.max(by: { $0.value < $1.value }), best.key != original,
+          best.value >= 2, best.value > (votes[original] ?? 0),
+          votes.values.filter({ $0 == best.value }).count == 1
+        else { continue }
+        if tag == "es-ES" && best.key.filter(\.isLetter) == original.filter(\.isLetter) {
+          rows[i].teacher = best.key
+        } else if tag == "zh-Hant", original.count == 3, best.key.count == 3,
+          original.first == best.key.first, original.last == best.key.last
+        {
+          // Only change a disputed spelling after verifying the same
+          // name from the original pixels in this particular cell.
+          rows[i].isIncluded = false
+          if let rect = teacherRects[i] {
+            let scaled = rect.applying(
+              CGAffineTransform(scaleX: CGFloat(image.width), y: CGFloat(image.height)))
+            if let crop = image.cropping(to: scaled.insetBy(dx: -12, dy: -10).integral) {
+              try Task.checkCancellation()
+              let result = try? await read(
+                crop, page: 0, codesOnly: false, preference: [tag], auto: false, literal: true)
+              if result?.map(\.text).joined().filter({ !$0.isWhitespace }) == best.key {
+                rows[i].teacher = best.key
+                rows[i].isIncluded = true
+              }
+            }
+          }
+        }
+      }
+    }
+    if tag == "tr-TR" {
+      for i in rows.indices {
+        let original = rows[i].name
+        let key = original.folding(
+          options: .diacriticInsensitive, locale: Locale(identifier: "en_US_POSIX"))
+        let alternatives = rows.map(\.name).filter {
+          $0.folding(options: .diacriticInsensitive, locale: Locale(identifier: "en_US_POSIX"))
+            == key
+        }
+        let votes = Dictionary(grouping: alternatives, by: { $0 }).mapValues(\.count)
+        if let winner = votes.max(by: { $0.value < $1.value }),
+          winner.value * 2 > alternatives.count,
+          winner.value >= 2
+        {
+          rows[i].name = winner.key
+        }
+      }
+    }
+    return ExtractedDocument(items: seed, schoolRows: rows, schoolUnplaced: skipped)
+  }
+
+  fileprivate static let clockPattern = try! NSRegularExpression(
+    pattern: #"(\d{1,2})\s*[:h]\s*(\d\d)"#)
+  fileprivate static func splitWeeks(_ parts: [String], day: Int, start: Int, end: Int)
+    -> [CourseDraft]
+  {
+    let text = parts.joined(separator: " ")
+    guard start < end,
+      let re = try? NSRegularExpression(
+        pattern: #"(?i)\(\s*(?:optional\s+course\s*)?week[s]?\s*(\d+)\s*[-–]\s*(\d+)\s*\)"#)
+    else { return [] }
+    let ns = text as NSString
+    let matches = re.matches(in: text, range: NSRange(location: 0, length: ns.length))
+    guard let last = matches.last else { return [] }
+    let tail = ns.substring(from: NSMaxRange(last.range)).trimmingCharacters(in: .whitespaces)
+    guard let roomRange = tail.range(of: #"\b[A-Z]\d?-?\d{2,5}$"#, options: .regularExpression)
+    else { return [] }
+    let room = String(tail[roomRange])
+    let names = tail[..<roomRange.lowerBound].components(separatedBy: "/").map {
+      $0.trimmingCharacters(in: .whitespaces)
+    }
+    guard names.count == 1 || names.count == matches.count else { return [] }
+    var offset = 0
+    var rows = [CourseDraft]()
+    for (idx, m) in matches.enumerated() {
+      let title = ns.substring(with: NSRange(location: offset, length: m.range.location - offset))
+        .trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+      guard !title.isEmpty, let a = Int(ns.substring(with: m.range(at: 1))),
+        let b = Int(ns.substring(with: m.range(at: 2))), a > 0, b >= a, b <= 52
+      else { return [] }
+      let person = names.count > 1 ? names[idx] : names[0]
+      rows.append(
+        CourseDraft(
+          name: title, classroom: room, teacher: person, weekday: day, startMinutes: start,
+          endMinutes: end, weeks: Array(a...b)))
+      offset = NSMaxRange(m.range)
+    }
+    return rows
+  }
+  fileprivate static func schoolCell(
+    _ parts: [String], tag: String, day: Int, first: Bell, last: Bell
+  ) -> CourseDraft? {
+    var body = parts
+    var room = ""
+    var teacher = ""
+    guard let tail = body.last else { return nil }
+    switch tag {
+    case "ko-KR":
+      body = body.map {
+        $0.replacingOccurrences(of: #"(?<=[가-힣])\s+\|$"#, with: " I", options: .regularExpression)
+      }
+      if tail.hasSuffix("호") { room = body.removeLast() }
+      if let last = body.last, last.hasSuffix("교수님") {
+        let name = String(body.removeLast().dropLast(3)).trimmingCharacters(in: .whitespaces)
+        teacher = name.isEmpty && body.count > 1 ? body.removeLast() : name
+      }
+    case "ja-JP":
+      if tail.range(of: #"^[A-Z]\d[\d-]*$"#, options: .regularExpression) != nil {
+        room = body.removeLast()
+      }
+    case "zh-Hant":
+      guard body.count == 2, tail.range(of: #"^\p{Han}{2,4}$"#, options: .regularExpression) != nil
+      else { return nil }
+      teacher = body.removeLast()
+      body = body.map {
+        $0.applyingTransform(StringTransform("Simplified-Traditional"), reverse: false) ?? $0
+      }
+    case "fr-FR":
+      guard tail.hasPrefix("("), tail.hasSuffix(")") else { return nil }
+      room = String(body.removeLast().dropFirst().dropLast())
+    case "es-ES":
+      guard body.count >= 2,
+        let r = tail.range(of: #"(?i)Aula\s*\d+\w*$"#, options: .regularExpression)
+      else { return nil }
+      room = String(tail[r])
+      teacher = String(tail[..<r.lowerBound]).trimmingCharacters(in: .whitespaces)
+      body.removeLast()
+    case "tr-TR":
+      body = body.map { s in
+        s.filter(\.isUppercase).count > 3 && s.filter(\.isLowercase).count == 1
+          ? s.uppercased(with: Locale(identifier: "tr_TR")) : s
+      }
+    default: break
+    }
+    let title = body.joined(separator: " ").trimmingCharacters(in: .whitespaces)
+    guard title.count >= 2, title.contains(where: { $0.isLetter }) else { return nil }
+    var draft = CourseDraft(
+      name: title, classroom: room, teacher: teacher, weekday: day, startPeriod: first.period,
+      endPeriod: last.period, startMinutes: first.start, endMinutes: last.end)
+    if first.period > 0 { draft.complete(with: SharedSettings.periodSlots) }
+    return draft
+  }
+}
+
+extension TextExtractor {
+  fileprivate enum RowStyle { case bilingual, hanPeriods, honorific, catalog, comma, legend }
+
+  // Interpret a day grid from its printed rules. Reject a partial header:
+  // without a border on both sides of each day we cannot place its text.
+  fileprivate static func ruledWeek(_ image: CGImage, seed: [TextItem]) async throws
+    -> ExtractedDocument?
+  {
+    let text = seed.map(\.text).joined(separator: "\n")
+    func has(_ s: String, _ pattern: String) -> Bool {
+      s.range(of: pattern, options: .regularExpression) != nil
+    }
+    guard seed.count > 14, !text.contains("@"), image.width > 240, image.height > 240 else {
+      return nil
+    }
+    let style: RowStyle
+    let tag: String
+    if has(text, #"(?i)classroom\s*[:：]"#), has(text, #"教室\s*[:：]"#),
+      has(text, #"(?i)monday|tuesday"#)
+    {
+      style = .bilingual
+      tag = "zh-Hans"
+    } else if has(text, #"星期[一二三四五]"#), has(text, #"楼\s*\d{2,}"#),
+      has(text, #"\p{Han}\s*[a-zA-Z]{3,}"#)
+    {
+      style = .hanPeriods
+      tag = "zh-Hans"
+    } else if has(text, #"(?i)\b(?:ms|mr|mrs|dr)\.\s*\p{L}"#), has(text, #"(?i)\b(?:mon|monday)\b"#)
+    {
+      style = .honorific
+      tag = "en-US"
+    } else if has(text, #"\d{1,2}\.\d\d\s*[-–—]\s*\d{1,2}\.\d\d"#),
+      has(text, #"(?i)monday|pazartesi"#)
+    {
+      style = .catalog
+      tag = "en-US"
+    } else if has(text, #"\d{1,2},\d\d\s*[-–—]\s*\d{1,2},\d\d"#), has(text, #"(?i)lunes|viernes"#) {
+      style = .comma
+      tag = "es-ES"
+    } else if has(text, #"\d{1,2}h\d\d\s*[-–—]\s*\d{1,2}h\d\d"#), has(text, #"(?i)lundi|mardi"#) {
+      style = .legend
+      tag = "fr-FR"
+    } else {
+      return nil
+    }
+    guard let grid = SchoolRules(image), grid.down.count >= 6, grid.across.count >= 4 else {
+      return nil
+    }
+    try Task.checkCancellation()
+    let raw =
+      (try? await read(
+        image, page: 0, codesOnly: false, preference: [tag], auto: false, tableMode: true)) ?? []
+    let items =
+      (style == .hanPeriods || style == .bilingual || style == .honorific) && !raw.isEmpty
+      ? raw : seed
+    func day(_ value: String) -> Int? {
+      let segments = value.components(separatedBy: "/")
+      for x in segments.reversed() {
+        let word = x.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(
+          in: CharacterSet(charactersIn: "."))
+        if let n = HorizontalGridParser.explicitDayLabel(word) { return n }
+        if let n = HorizontalGridParser.explicitDayLabel(International.normalized(word)) {
+          return n
+        }
+      }
+      return nil
+    }
+    let dayRows = LayoutRows.group(
+      (style == .hanPeriods ? items : seed).filter { $0.rect.midY < 0.52 && day($0.text) != nil })
+    guard let header = dayRows.first(where: { $0.count >= 4 && $0.count <= 7 }) else { return nil }
+    let days = header.compactMap { day($0.text) }
+    guard days == days.sorted(), Set(days).count == days.count else { return nil }
+    let headY = header[0].rect.midY
+    var edges = [CGFloat]()
+    for h in header {
+      guard let l = grid.down.last(where: { $0 < h.rect.midX }),
+        let r = grid.down.first(where: { $0 > h.rect.midX }),
+        r - l > 0.052, edges.isEmpty || edges.last == l
+      else { return nil }
+      if edges.isEmpty { edges.append(l) }
+      edges.append(r)
+    }
+    let separator = edges[0]
+    let rules = grid.across.filter { y in
+      guard y > headY else { return false }
+      return style != .bilingual || grid.separator(y, separator, edges.last!, tolerance: 0.003)
+    }
+    guard rules.count >= 3 else { return nil }
+    let clock = try NSRegularExpression(pattern: #"(\d{1,2})\s*[:,.h]\s*(\d\d)"#)
+    func moments(_ value: String) -> [Int] {
+      let ns = value as NSString
+      return clock.matches(in: value, range: NSRange(location: 0, length: ns.length)).compactMap {
+        m in
+        guard let h = Int(ns.substring(with: m.range(at: 1))),
+          let n = Int(ns.substring(with: m.range(at: 2))), h < 24, n < 60
+        else { return nil }
+        return h * 60 + n
+      }
+    }
+    func inside(_ t: TextItem, _ l: CGFloat, _ r: CGFloat, _ top: CGFloat, _ bottom: CGFloat)
+      -> Bool
+    {
+      t.rect.midX > l && t.rect.midX < r && t.rect.midY > top && t.rect.midY < bottom
+    }
+    var schedule = [Int: Bell]()
+    var periods = [Int: Int]()
+    for i in 0..<(rules.count - 1) {
+      let col = items.filter { inside($0, 0, separator, rules[i], rules[i + 1]) }
+      if style == .hanPeriods {
+        for v in col where v.text.count == 1 {
+          if let k = Array("一二三四五六七八九十").firstIndex(of: Character(v.text)) { periods[i] = k + 1 }
+        }
+      } else {
+        let ts = LayoutRows.group(col).flatMap { $0 }.flatMap { moments($0.text) }
+        guard ts.count == 2, ts[0] < ts[1], ts[1] - ts[0] <= 240 else { continue }
+        schedule[i] = Bell(y: (rules[i] + rules[i + 1]) / 2, start: ts[0], end: ts[1])
+      }
+    }
+    if style == .hanPeriods {
+      // Restore missing thin numeral strokes only if at least two printed
+      // numbers agree and every intervening row has the same height.
+      guard periods.count >= 2, periods.allSatisfy({ $0.value == $0.key + 1 }),
+        let last = periods.keys.max(), last < rules.count - 1
+      else { return nil }
+      for i in 0...last {
+        guard abs((rules[i + 1] - rules[i]) / (rules[1] - rules[0]) - 1) < 0.18 else { return nil }
+        schedule[i] = Bell(y: (rules[i] + rules[i + 1]) / 2, start: 0, end: 0, period: i + 1)
+      }
+    }
+    let order = schedule.keys.sorted()
+    guard order.count >= 2, let last = order.last else { return nil }
+    for (a, b) in zip(order, order.dropFirst()) {
+      guard b == a + 1, schedule[a]!.end <= schedule[b]!.start else { return nil }
+    }
+    var legend = [String: Set<String>]()
+    if style == .legend {
+      for row in LayoutRows.group(items.filter { $0.rect.midY > rules[last + 1] })
+      where row.count == 3 {
+        let person = row[1].text
+        guard row[0].text.contains("|"), has(person, #"^\p{L}[\p{L}. ’'-]+$"#),
+          has(row[2].text, #"^\d+h"#)
+        else { continue }
+        for alias in row[0].text.split(separator: "|") {
+          legend[String(alias).trimmingCharacters(in: .whitespaces).lowercased(), default: []]
+            .insert(person)
+        }
+      }
+    }
+    var retries = 0
+    func local(_ rect: CGRect, _ language: String) async throws -> [String] {
+      guard retries < 32, let crop = image.cropping(to: rect.integral) else { return [] }
+      retries += 1
+      try Task.checkCancellation()
+      let tokens =
+        (try? await read(
+          crop, page: 0, codesOnly: false, preference: [language], auto: false, tableMode: true))
+        ?? []
+      return LayoutRows.group(tokens).map { $0.map(\.text).joined(separator: " ") }
+    }
+    var drafts = [CourseDraft]()
+    var unplaced = items.contains { item in
+      item.rect.midX > separator && item.rect.midX < edges.last! && item.rect.midY > rules[last + 1]
+        && item.rect.midY < rules.last! && item.text.count >= 2
+        && item.text.contains(where: { $0.isLetter })
+    }
+    for c in days.indices {
+      let l = edges[c]
+      let r = edges[c + 1]
+      var i = order[0]
+      while i <= last {
+        let start = i
+        while style == .catalog && i < last && schedule[i + 1]!.start - schedule[i]!.end <= 20
+          && !grid.separator(rules[i + 1], l, r, tolerance: (rules[i + 1] - rules[i]) * 0.14)
+        { i += 1 }
+        let end = i
+        i += 1
+        let top = rules[start]
+        let bottom = rules[end + 1]
+        let cell = items.filter { inside($0, l, r, top, bottom) }
+        let crossing = items.contains { t in
+          t.rect.midY > top && t.rect.midY < bottom && t.rect.minX < r && t.rect.maxX > l
+            && t.rect.width > (r - l) * 1.1
+        }
+        guard !cell.isEmpty || crossing else { continue }
+        var body = LayoutRows.group(cell).map { $0.map(\.text).joined(separator: " ") }
+        let box = CGRect(x: l, y: top, width: r - l, height: bottom - top).applying(
+          CGAffineTransform(scaleX: CGFloat(image.width), y: CGFloat(image.height)))
+        var room = ""
+        var teacher = ""
+        switch style {
+        case .bilingual:
+          // A full-page read may fuse neighbouring titles or room labels.
+          // Recover those fields inside the cell, keeping the wider
+          // context for the wrapped English text when available.
+          var chinese = body.first ?? ""
+          let merged = !has(chinese, #"^\p{Han}"#) || has(chinese, #"[)）]\s*\p{Han}"#)
+          let label = body.first(where: { $0.contains("教室") })
+          var localRows = [String]()
+          if merged || label?.components(separatedBy: "教室").count != 2 {
+            localRows = try await local(box.insetBy(dx: 3, dy: 3), "zh-Hans")
+          }
+          let english = has(chinese, #"^\p{Han}"#) ? Array(body.dropFirst()) : body
+          if merged { chinese = localRows.first ?? "" }
+          var translation = english.filter { !$0.contains("教室") }.joined(separator: " ")
+            .replacingOccurrences(
+              of: #"(?i)\bclassroom\b.*$"#, with: "", options: .regularExpression
+            )
+            .trimmingCharacters(in: .whitespaces)
+          // A missing Classroom label can leave an address after
+          // the repeated level at the end of the translation.
+          if let level = chinese.range(of: #"\([一二三四五六七八九十0-9]+\)$"#, options: .regularExpression),
+            let end = translation.range(of: String(chinese[level])),
+            has(String(translation[end.upperBound...]), #"(?i)\b(?:building|room)\b"#)
+          {
+            translation = String(translation[..<end.upperBound])
+          }
+          let location = localRows.first(where: { $0.contains("教室") }) ?? label ?? ""
+          room = location.replacingOccurrences(
+            of: #"^教室\s*[:：;；]\s*"#, with: "", options: .regularExpression)
+          guard has(chinese, #"^\p{Han}"#), !room.isEmpty, !room.contains("教室"),
+            has(translation, #"\p{Latin}"#)
+          else {
+            unplaced = true
+            continue
+          }
+          body = [chinese, translation]
+        case .hanPeriods:
+          guard body.count == 3, has(body[2], #"\d+"#) else {
+            unplaced = true
+            continue
+          }
+          room = body.removeLast()
+          teacher = body.removeLast()
+        case .honorific:
+          guard let name = body.last, has(name, #"(?i)^(?:Ms|Me|Ma|Mrs|Mr|Dr|Prof)\."#) else {
+            unplaced = true
+            continue
+          }
+          teacher = body.removeLast()
+          if has(teacher, #"^(Me|Ma)\."#),
+            let line = try await local(box.insetBy(dx: 3, dy: 3), "en-US").last,
+            has(line, #"^(?:Ms|Mr|Mrs)\."#)
+          {
+            teacher = line
+          }
+        case .catalog:
+          var crop = try await local(box.insetBy(dx: 3, dy: 3), "en-US")
+          if body.joined().hasSuffix("1"),
+            crop.joined() == String(body.joined().dropLast()).trimmingCharacters(in: .whitespaces)
+          {
+            let alternate = try await local(box.insetBy(dx: 10, dy: 10), "en-US")
+            if alternate.joined() == crop.joined() + " I" { crop = alternate }
+          }
+          if crop.count >= 2
+            && (crossing || body.count < 2 || body.joined().hasSuffix("1")
+              || crop.joined() == body.joined() + "I")
+          {
+            body = crop
+          }
+          guard body.count >= 2, let code = body.first, has(code, #"^[A-Z]{2,8}\s*\d{2,4}"#) else {
+            unplaced = true
+            continue
+          }
+          // Standalone lowercase l at the end of a coded English
+          // course is commonly the Roman level I.
+          if let line = body.last, line.hasSuffix(" l"), has(line, #"\p{L}{3,} l$"#) {
+            body[body.count - 1] = String(line.dropLast()) + "I"
+          }
+        case .legend:
+          guard let title = body.first,
+            !has(title, #"(?i)^(?:pause|dîner|congé|repas|récréation)$"#)
+          else { continue }
+          let aliases = title.split(separator: "/").map {
+            String($0).trimmingCharacters(in: .whitespaces).lowercased()
+          }
+          let names = aliases.compactMap { legend[$0] }
+          if names.count == aliases.count, let match = names.first, match.count == 1,
+            names.allSatisfy({ $0 == match })
+          {
+            teacher = match.first!
+          }
+        case .comma: break
+        }
+        let title = body.joined(separator: " ").trimmingCharacters(in: .whitespaces)
+        guard title.count >= 2, title.contains(where: { $0.isLetter }) else { continue }
+        let first = schedule[start]!
+        let final = schedule[end]!
+        var draft = CourseDraft(
+          name: title, classroom: room, teacher: teacher, weekday: days[c],
+          startPeriod: first.period, endPeriod: final.period, startMinutes: first.start,
+          endMinutes: final.end)
+        if first.period > 0 { draft.complete(with: SharedSettings.periodSlots) }
+        drafts.append(draft)
+      }
+    }
+    guard drafts.count >= 3, Set(drafts.map(\.weekday)).count >= 2 else { return nil }
+    return ExtractedDocument(items: seed, schoolRows: drafts, schoolUnplaced: unplaced)
+  }
+}

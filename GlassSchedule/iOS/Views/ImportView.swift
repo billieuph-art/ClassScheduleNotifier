@@ -34,26 +34,26 @@ struct ImportView: View {
                 }
             }
             .background(GlassBackground())
-            .navigationTitle(outcome == nil ? "导入课程表" : "确认课程")
+            .navigationTitle(outcome == nil ? L.t("导入课程表") : L.t("确认课程"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭", systemImage: "xmark", role: .close) { dismiss() }
+                    Button(L.t("关闭"), systemImage: "xmark", role: .close) { dismiss() }
                 }
                 if outcome != nil {
                     ToolbarItem(placement: .confirmationAction) {
-                        Button("保存", systemImage: "checkmark", role: .confirm) { requestSave() }
+                        Button(L.t("保存"), systemImage: "checkmark", role: .confirm) { requestSave() }
                             .disabled(needsWeek || !drafts.contains { $0.isIncluded && $0.canCommit })
                     }
                 }
             }
-            .alert("仍有待确认课程", isPresented: $showSaveReviewAlert) {
-                Button("继续保存", role: .destructive) { save() }
-                Button("回去检查", role: .cancel) {}
+            .alert(L.t("仍有待确认课程"), isPresented: $showSaveReviewAlert) {
+                Button(L.t("继续保存"), role: .destructive) { save() }
+                Button(L.t("回去检查"), role: .cancel) {}
             } message: {
                 Text(outcome?.hasUnlabeledGridCells == true
-                     ? "部分课格未能定位。只会保存已勾选且时间完整的课程，请先核对课表。"
-                     : "勾选的课程里仍有「待确认」项（字段不全或课名可疑）。未点保存前不会写入课表；建议先修改或取消勾选。")
+                     ? L.t("部分课格未能定位。只会保存已勾选且时间完整的课程，请先核对课表。")
+                     : L.t("勾选的课程里仍有「待确认」项（字段不全或课名可疑）。未点保存前不会写入课表；建议先修改或取消勾选。"))
             }
             .fileImporter(isPresented: $showFileImporter, allowedContentTypes: TextExtractor.supportedTypes) { result in
                 if case .success(let url) = result {
@@ -69,8 +69,8 @@ struct ImportView: View {
                     return try await TextExtractor.extract(image: image)
                 }
             }
-            .alert("导入失败", isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
-                Button("好", role: .cancel) {}
+            .alert(L.t("导入失败"), isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
+                Button(L.t("好"), role: .cancel) {}
             } message: {
                 Text(errorMessage ?? "")
             }
@@ -87,7 +87,7 @@ struct ImportView: View {
                     VStack(spacing: 12) {
                         ProgressView().controlSize(.large)
                         Text(processingTitle).font(.headline)
-                        Text("所有识别均在本机完成，课表不会上传").font(.caption).foregroundStyle(.secondary)
+                        Text(L.t("所有识别均在本机完成，课表不会上传")).font(.caption).foregroundStyle(.secondary)
                     }
                     .frame(maxWidth: .infinity)
                     .padding(30)
@@ -97,13 +97,13 @@ struct ImportView: View {
                 GlassEffectContainer(spacing: 14) {
                     VStack(spacing: 14) {
                         PhotosPicker(selection: $photoItem, matching: .images, preferredItemEncoding: .current) {
-                            sourceRow("photo.on.rectangle.angled", "从截图导入", "教务系统、App 里的课表截图")
+                            sourceRow("photo.on.rectangle.angled", L.t("从截图导入"), L.t("教务系统、App 里的课表截图"))
                         }
                         Button { showFileImporter = true } label: {
-                            sourceRow("doc.richtext", "从文件导入", "PDF、图片、ICS 日历、CSV、TXT、HTML")
+                            sourceRow("doc.richtext", L.t("从文件导入"), L.t("PDF、图片、ICS 日历、CSV、TXT、HTML"))
                         }
                         Button { showPaste = true } label: {
-                            sourceRow("doc.on.clipboard", "粘贴文字", "从网页或聊天里复制的课表文字")
+                            sourceRow("doc.on.clipboard", L.t("粘贴文字"), L.t("从网页或聊天里复制的课表文字"))
                         }
                     }
                 }
@@ -129,16 +129,16 @@ struct ImportView: View {
 
     private var processingTitle: String {
         if AIScheduleExtractor.isAvailable && SharedSettings.useAppleIntelligence {
-            return "正在识别课程表…"
+            return L.t("正在识别课程表…")
         }
-        return "正在用本地规则识别课程表…"
+        return L.t("正在用本地规则识别课程表…")
     }
 
     private var intelligenceCaption: String {
         if AIScheduleExtractor.isAvailable {
-            return "可用 Apple 智能辅助；超星网格也会优先用本地规则。"
+            return L.t("可用 Apple 智能辅助；超星网格也会优先用本地规则。")
         }
-        return "此机型无 Apple 智能，将使用本机 Vision OCR + 本地规则识别（可正常导入截图）。"
+        return L.t("此机型无 Apple 智能，将使用本机 Vision OCR + 本地规则识别（可正常导入截图）。")
     }
 
     private func sourceRow(_ symbol: String, _ title: String, _ subtitle: String) -> some View {
@@ -160,11 +160,11 @@ struct ImportView: View {
         NavigationStack {
             TextEditor(text: $pastedText)
                 .padding()
-                .navigationTitle("粘贴课表文字")
+                .navigationTitle(L.t("粘贴课表文字"))
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .confirmationAction) {
-                        Button("识别", role: .confirm) {
+                        Button(L.t("识别"), role: .confirm) {
                             showPaste = false
                             let text = pastedText
                             run { ExtractedDocument(plainText: text) }
@@ -182,48 +182,48 @@ struct ImportView: View {
         List {
             Section {
                 if let outcome {
-                    Label("\(outcome.engine.label) · 识别到 \(drafts.count) 条课程", systemImage: outcome.engine.symbol)
+                    Label(L.t("{0} · 识别到 {1} 条课程", outcome.engine.label, drafts.count), systemImage: outcome.engine.symbol)
                     if outcome.printedCardCount > 0 {
-                        Label("原图检测到 \(outcome.printedCardCount) 个课块 · 已勾选 \(drafts.filter { $0.isIncluded }.count) 条",
+                        Label(L.t("原图检测到 {0} 个课块 · 已勾选 {1} 条", outcome.printedCardCount, drafts.filter { $0.isIncluded }.count),
                               systemImage: "square.grid.3x3")
                             .font(.subheadline)
                     }
                     if let week = outcome.detectedTeachingWeek {
-                        Label("截图显示第 \(week) 周", systemImage: "calendar")
+                        Label(L.t("截图显示第 {0} 周", week), systemImage: "calendar")
                             .foregroundStyle(.secondary)
                     }
                 }
                 if !drafts.isEmpty && drafts.allSatisfy({ $0.teacher.isEmpty }) {
-                    Text("未识别到教师姓名，已留空。可以稍后补充。").font(.caption).foregroundStyle(.secondary)
+                    Text(L.t("未识别到教师姓名，已留空。可以稍后补充。")).font(.caption).foregroundStyle(.secondary)
                 }
-                TextField("专业（资料归档文件夹）", text: $major)
+                TextField(L.t("专业（资料归档文件夹）"), text: $major)
 
-                Picker("周次归属", selection: $weekScope) {
+                Picker(L.t("周次归属"), selection: $weekScope) {
                     ForEach(ImportWeekScope.allCases) { scope in
                         if scope != .autoDetected || outcome?.requiresWeekChoice != true {
                             Text(scope == .screenshotWeek && outcome?.detectedTeachingWeek == nil
-                                 ? "指定一周" : scope.title(detectedWeek: selectedWeek)).tag(scope)
+                                 ? L.t("指定一周") : scope.title(detectedWeek: selectedWeek)).tag(scope)
                         }
                     }
                 }
                 .onChange(of: weekScope) { _, _ in updateWeeks() }
 
                 if weekScope == .screenshotWeek && outcome?.detectedTeachingWeek == nil {
-                    Picker("教学周", selection: $manualWeek) {
-                        Text("请选择").tag(nil as Int?)
+                    Picker(L.t("教学周"), selection: $manualWeek) {
+                        Text(L.t("请选择")).tag(nil as Int?)
                         ForEach(1...30, id: \.self) { week in
-                            Text("第 \(week) 周").tag(Optional(week))
+                            Text(L.t("第 {0} 周", week)).tag(Optional(week))
                         }
                     }
                     .onChange(of: manualWeek) { _, _ in updateWeeks() }
                 }
 
-                Toggle("替换现有课表（\(existing.count) 门）", isOn: $replaceExisting)
+                Toggle(L.t("替换现有课表（{0} 门）", existing.count), isOn: $replaceExisting)
             } footer: {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(weekScopeFooter)
                     if !replaceExisting && !existing.isEmpty {
-                        Text("合并时保留已有周次。原来每周都上的课程仍为每周。")
+                        Text(L.t("合并时保留已有周次。原来每周都上的课程仍为每周。"))
                     }
                     versionLabel
                 }
@@ -237,18 +237,18 @@ struct ImportView: View {
                             .foregroundStyle(.orange)
                     }
                 } header: {
-                    Text("请核对")
+                    Text(L.t("请核对"))
                 }
             }
 
             ForEach(1...7, id: \.self) { day in
                 if drafts.contains(where: { $0.weekday == day }) {
-                    Section(WeekdayName.full(day)) {
+                    Section(L.day(day)) {
                         ForEach($drafts) { $draft in
                             if draft.weekday == day {
                                 DraftRow(draft: $draft, needsWeek: needsWeek)
                                     .swipeActions {
-                                        Button("删除", systemImage: "trash", role: .destructive) {
+                                        Button(L.t("删除"), systemImage: "trash", role: .destructive) {
                                             let id = draft.id
                                             drafts.removeAll { $0.id == id }
                                         }
@@ -260,7 +260,7 @@ struct ImportView: View {
             }
 
             Section {
-                Button("重新选择", systemImage: "arrow.counterclockwise") {
+                Button(L.t("重新选择"), systemImage: "arrow.counterclockwise") {
                     outcome = nil
                     drafts = []
                     photoItem = nil
@@ -274,18 +274,18 @@ struct ImportView: View {
         var hints: [String] = []
         let included = drafts.filter(\.isIncluded)
         if outcome?.hasUnlabeledGridCells == true {
-            hints.append("部分格子的内容或节次无法核对，未自动导入。请检查原图，必要时补一张更清晰的截图。")
+            hints.append(L.t("部分格子的内容或节次无法核对，未自动导入。请检查原图，必要时补一张更清晰的截图。"))
         }
         let suspicious = included.filter {
             OCRCleanup.looksLikeMergedCourses($0.name) || OCRCleanup.isBogusCourseName($0.name)
         }
         if !suspicious.isEmpty {
-            hints.append("有 \(suspicious.count) 门课名疑似识别拼接错误，请点「修改」检查或取消勾选。")
+            hints.append(L.t("有 {0} 门课名疑似识别拼接错误，请点「修改」检查或取消勾选。", suspicious.count))
         }
         let missingRooms = included.filter { $0.classroom.isEmpty }.count
         let missingTeachers = included.filter { $0.teacher.isEmpty }.count
-        if missingRooms > 0 { hints.append("有 \(missingRooms) 条课程未读到教室。") }
-        if missingTeachers > 0 && missingTeachers < included.count { hints.append("有 \(missingTeachers) 条课程未读到教师姓名。原图未显示时请留空，或从课程详情手动补充。") }
+        if missingRooms > 0 { hints.append(L.t("有 {0} 条课程未读到教室。", missingRooms)) }
+        if missingTeachers > 0 && missingTeachers < included.count { hints.append(L.t("有 {0} 条课程未读到教师姓名。原图未显示时请留空，或从课程详情手动补充。", missingTeachers)) }
         // 同学期同学段冲突仅提示，不自动删除（可能是单双周两套课）
         var seen: [String: Int] = [:]
         for d in included where d.hasClockTime {
@@ -294,7 +294,7 @@ struct ImportView: View {
         }
         let conflicts = seen.values.filter { $0 > 1 }.count
         if conflicts > 0 {
-            hints.append("有 \(conflicts) 个时段存在多门课，若非单双周两套请核对。")
+            hints.append(L.t("有 {0} 个时段存在多门课，若非单双周两套请核对。", conflicts))
         }
         return hints
     }
@@ -316,18 +316,18 @@ struct ImportView: View {
         let week = selectedWeek
         switch weekScope {
         case .autoDetected:
-            return "默认保留截图里每门课自己的周次（含「单周」「双周」）。若识别有误，可改选手动选项整表覆盖，或点「修改」逐门调整。"
+            return L.t("默认保留截图里每门课自己的周次（含「单周」「双周」）。若识别有误，可改选手动选项整表覆盖，或点「修改」逐门调整。")
         case .screenshotWeek:
             if let week {
-                return "本次导入的课程归入第 \(week) 周。"
+                return L.t("本次导入的课程归入第 {0} 周。", week)
             }
-            return "未读到教学周。请先选一周，或在“周次归属”中指定重复规则。"
+            return L.t("未读到教学周。请先选一周，或在“周次归属”中指定重复规则。")
         case .oddWeeks:
-            return "把当前列表里全部课程改成单周（1、3、5…）。"
+            return L.t("把当前列表里全部课程改成单周（1、3、5…）。")
         case .evenWeeks:
-            return "把当前列表里全部课程改成双周（2、4、6…）。"
+            return L.t("把当前列表里全部课程改成双周（2、4、6…）。")
         case .everyWeek:
-            return "周次留空表示每周都上。"
+            return L.t("周次留空表示每周都上。")
         }
     }
 
@@ -341,7 +341,7 @@ struct ImportView: View {
                 let document = try await extract()
                 let result = await ScheduleImporter.parse(document)
                 if result.drafts.isEmpty {
-                    errorMessage = "没有识别出可定位的课程。请保留星期和节次或时间表头，换一张清晰、完整的截图，或手动添加。"
+                    errorMessage = L.t("没有识别出可定位的课程。请保留星期和节次或时间表头，换一张清晰、完整的截图，或手动添加。")
                 } else {
                     manualWeek = nil
                     drafts = result.previewDrafts
@@ -372,7 +372,7 @@ struct ImportView: View {
         do {
             try CourseImportStore.save(drafts, major: majorName, replacing: replaceExisting, in: context)
         } catch {
-            errorMessage = "课程未能保存，请重试。\n\(error.localizedDescription)"
+            errorMessage = L.t("课程未能保存，请重试。\\n{0}", error.localizedDescription)
             return
         }
         if !majorName.isEmpty { SharedSettings.defaults.set(majorName, forKey: SharedSettings.Key.defaultMajor) }
@@ -407,33 +407,33 @@ private struct DraftRow: View {
                                 .foregroundStyle(.orange)
                         }
                     }
-                    Text("\(draft.periodText) · \(draft.timeText) · \(draft.classroom.isEmpty ? "教室未知" : draft.classroom)"
+                    Text("\(draft.periodText) · \(draft.timeText) · \(draft.classroom.isEmpty ? L.t("未设置教室") : draft.classroom)"
                          + (draft.teacher.isEmpty ? "" : " · \(draft.teacher)"))
                         .font(.caption).foregroundStyle(.secondary)
-                    Text(needsWeek ? "教学周待选" : WeeksParser.format(draft.weeks)).font(.caption2).foregroundStyle(.tertiary)
+                    Text(needsWeek ? L.t("教学周待选") : draft.weeks.isEmpty ? L.t("每周") : draft.weeks.map(String.init).joined(separator:", ")).font(.caption2).foregroundStyle(.tertiary)
                 }
                 Spacer()
-                Button(expanded ? "完成" : "修改") { withAnimation { expanded.toggle() } }
+                Button(expanded ? L.t("完成") : L.t("修改")) { withAnimation { expanded.toggle() } }
                     .buttonStyle(.glass)
                     .controlSize(.small)
             }
             if expanded {
-                TextField("课程名称", text: $draft.name)
-                TextField("教室", text: $draft.classroom)
-                TextField("教师", text: $draft.teacher)
-                Picker("星期", selection: $draft.weekday) {
-                    ForEach(1...7, id: \.self) { Text(WeekdayName.full($0)).tag($0) }
+                TextField(L.t("课程名称"), text: $draft.name)
+                TextField(L.t("教室"), text: $draft.classroom)
+                TextField(L.t("教师"), text: $draft.teacher)
+                Picker(L.t("星期"), selection: $draft.weekday) {
+                    ForEach(1...7, id: \.self) { Text(L.day($0)).tag($0) }
                 }
                 let lastPeriod = max(SharedSettings.periodSlots.last?.index ?? 1, draft.startPeriod, draft.endPeriod)
-                Stepper("开始：第\(max(draft.startPeriod, 1))节", value: Binding(
+                Stepper(L.t("开始：第{0}节", max(draft.startPeriod, 1)), value: Binding(
                     get: { max(draft.startPeriod, 1) },
                     set: { draft.startPeriod = $0; recomputeTimes() }
                 ), in: 1...lastPeriod)
-                Stepper("结束：第\(max(draft.endPeriod, draft.startPeriod, 1))节", value: Binding(
+                Stepper(L.t("结束：第{0}节", max(draft.endPeriod, draft.startPeriod, 1)), value: Binding(
                     get: { max(draft.endPeriod, draft.startPeriod, 1) },
                     set: { draft.endPeriod = $0; recomputeTimes() }
                 ), in: max(draft.startPeriod, 1)...lastPeriod)
-                TextField("周次（如 13 或 1,3,5，留空为每周）", text: Binding(
+                TextField(L.t("周次（如 13 或 1,3,5，留空为每周）"), text: Binding(
                     get: { weekInput ?? draft.weeks.map(String.init).joined(separator: ",") },
                     set: { weekInput = $0; draft.weeks = WeeksParser.parse($0) }
                 ))

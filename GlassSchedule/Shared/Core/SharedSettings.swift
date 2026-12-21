@@ -1,19 +1,13 @@
 import Foundation
 
 enum AppGroup {
-    /// 侧载版不申请 App Group 权限，避免免费证书签名失败；有正式证书时可改回 group. 前缀。
     static let id = "group.com.billieuphart.glassschedule"
-    static var isAvailable: Bool {
-        FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: id) != nil
-    }
 }
 
-/// 优先用 App Group（正式签名），否则退回标准 UserDefaults（侧载可用）。
 enum SharedSettings {
-    static let defaults: UserDefaults = {
-        if AppGroup.isAvailable, let suite = UserDefaults(suiteName: AppGroup.id) { return suite }
-        return .standard
-    }()
+    // Keep preferences and photo identifiers private. Only the schedule snapshot is shared.
+    static let defaults = UserDefaults.standard
+    private static let snapshotDefaults = UserDefaults(suiteName: AppGroup.id) ?? .standard
 
     enum Key {
         static let semesterStart = "semesterStart"
@@ -90,10 +84,10 @@ enum SharedSettings {
 
     static var payload: SchedulePayload? {
         get {
-            guard let data = defaults.data(forKey: Key.payload) else { return nil }
+            guard let data = snapshotDefaults.data(forKey: Key.payload) else { return nil }
             return try? JSONDecoder().decode(SchedulePayload.self, from: data)
         }
-        set { defaults.set(try? JSONEncoder().encode(newValue), forKey: Key.payload) }
+        set { snapshotDefaults.set(try? JSONEncoder().encode(newValue), forKey: Key.payload) }
     }
 
     /// 默认开学日期：春季学期 2 月底，秋季学期 9 月初。

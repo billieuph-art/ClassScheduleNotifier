@@ -2,6 +2,8 @@ import SwiftData
 import SwiftUI
 
 struct WeekView: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @ScaledMetric(relativeTo:.caption2) private var textScale: CGFloat = 1
     @Query private var courses: [Course]
     @AppStorage(SharedSettings.Key.semesterStart, store: SharedSettings.defaults) private var semesterStartRaw: Double = 0
     @AppStorage(SharedSettings.Key.showWeekend, store: SharedSettings.defaults) private var showWeekend = false
@@ -34,16 +36,41 @@ struct WeekView: View {
             ScrollView {
                 VStack(spacing: 12) {
                     weekPicker
-                    grid
+                    if typeSize >= .xxLarge {
+                        ForEach(days,id:\.self) { day in
+                            let daily = courses.filter {
+                                $0.weekday == day && $0.snapshot.occurs(inWeek:displayedWeek)
+                            }.sorted { resolvedStart($0) < resolvedStart($1) }
+                            VStack(alignment:.leading,spacing:12) {
+                                Text(L.day(day) + " · " + dateText(for:day)).font(.headline)
+                                if daily.isEmpty { Text("—") }
+                                ForEach(daily) { course in
+                                    Button { editing = course } label: {
+                                        VStack(alignment:.leading) {
+                                            Text(course.name).bold()
+                                            Text(course.snapshot.timeText)
+                                            if !course.classroom.isEmpty { Text(course.classroom) }
+                                            if !course.teacher.isEmpty { Text(course.teacher) }
+                                        }
+                                        .multilineTextAlignment(.leading)
+                                        .fixedSize(horizontal:false,vertical:true)
+                                        .frame(maxWidth:.infinity,alignment:.leading)
+                                        .padding()
+                                        .background(.thinMaterial,in:.rect(cornerRadius:14))
+                                    }
+                                }
+                            }.frame(maxWidth:.infinity,alignment:.leading)
+                        }
+                    } else { grid }
                 }
                 .padding(.horizontal, 10)
                 .padding(.bottom, 20)
             }
             .background(GlassBackground())
-            .navigationTitle("课表")
+            .navigationTitle(L.t("课表"))
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("添加课程", systemImage: "plus") { creating = true }
+                    Button(L.t("添加课程"), systemImage: "plus") { creating = true }
                 }
             }
             .sheet(item: $editing) { CourseEditorView(course: $0) }
@@ -54,20 +81,20 @@ struct WeekView: View {
     private var weekPicker: some View {
         GlassEffectContainer {
             HStack {
-                Button("上一周", systemImage: "chevron.left") { week = max(1, displayedWeek - 1) }
+                Button(L.t("上一周"), systemImage: "chevron.left") { week = max(1, displayedWeek - 1) }
                     .labelStyle(.iconOnly)
                     .buttonStyle(.glass)
                 Spacer()
                 VStack(spacing: 0) {
-                    Text("第 \(displayedWeek) 周").font(.headline)
+                    Text(L.t("第 {0} 周", displayedWeek)).font(.headline)
                     if displayedWeek != currentWeek {
-                        Button("回到本周") { week = nil }.font(.caption)
+                        Button(L.t("回到本周")) { week = nil }.font(.caption)
                     } else {
-                        Text("本周").font(.caption).foregroundStyle(.secondary)
+                        Text(L.t("本周")).font(.caption).foregroundStyle(.secondary)
                     }
                 }
                 Spacer()
-                Button("下一周", systemImage: "chevron.right") { week = min(30, displayedWeek + 1) }
+                Button(L.t("下一周"), systemImage: "chevron.right") { week = min(30, displayedWeek + 1) }
                     .labelStyle(.iconOnly)
                     .buttonStyle(.glass)
             }
@@ -84,7 +111,7 @@ struct WeekView: View {
                 Color.clear.frame(width: metrics.periodColumnWidth, height: headerHeight)
                 ForEach(days, id: \.self) { day in
                     VStack(spacing: 0) {
-                        Text(metrics.compactHeaders ? WeekdayName.short(day) : WeekdayName.full(day))
+                        Text(metrics.compactHeaders ? L.shortDay(day) : L.day(day))
                             .font(.caption.bold())
                             .lineLimit(1)
                             .minimumScaleFactor(0.7)
@@ -106,10 +133,10 @@ struct WeekView: View {
                     VStack(spacing: 1) {
                         Text("\(slot.index)").font(.caption.bold())
                         Text(TimeFormat.string(slot.startMinutes))
-                            .font(.system(size: metrics.timeFontSize))
+                            .font(.system(size: metrics.timeFontSize * textScale))
                             .foregroundStyle(.secondary)
                         Text(TimeFormat.string(slot.endMinutes))
-                            .font(.system(size: metrics.timeFontSize))
+                            .font(.system(size: metrics.timeFontSize * textScale))
                             .foregroundStyle(.tertiary)
                     }
                     .frame(width: metrics.periodColumnWidth, height: height, alignment: .top)
@@ -211,6 +238,7 @@ private struct GridMetrics {
 }
 
 struct CourseBlock: View {
+    @ScaledMetric(relativeTo:.caption2) private var textScale: CGFloat = 1
     let course: Course
     var compact = false
 
@@ -222,14 +250,14 @@ struct CourseBlock: View {
                 .minimumScaleFactor(0.65)
             if !course.classroom.isEmpty {
                 Text("@" + course.classroom)
-                    .font(.system(size: compact ? 8 : 10))
+                    .font(.system(size: (compact ? 8 : 10) * textScale))
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
                     .foregroundStyle(.secondary)
             }
             if !compact {
                 Text(course.snapshot.timeText)
-                    .font(.system(size: 9))
+                    .font(.system(size: 9 * textScale))
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
                     .foregroundStyle(.secondary)
@@ -243,11 +271,11 @@ struct CourseBlock: View {
 }
 
 #if DEBUG
-#Preview("课表 · SE") {
+#Preview(L.t("课表 · SE")) {
     WeekView()
         .modelContainer(for: Course.self, inMemory: true)
 }
-#Preview("课表 · Pro Max", traits: .fixedLayout(width: 430, height: 932)) {
+#Preview(L.t("课表 · Pro Max"), traits: .fixedLayout(width: 430, height: 932)) {
     WeekView()
         .modelContainer(for: Course.self, inMemory: true)
 }

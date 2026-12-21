@@ -156,8 +156,8 @@ struct CourseSnapshot: Codable, Hashable, Identifiable {
     var colorHex: String
 
     var periodText: String {
-        guard startPeriod > 0 else { return "自定义时间" }
-        return startPeriod == endPeriod ? "第\(startPeriod)节" : "第\(startPeriod)-\(endPeriod)节"
+        guard startPeriod > 0 else { return L.t("自定义时间") }
+        return startPeriod == endPeriod ? L.t("第{0}节", startPeriod) : L.t("第{0}-{1}节", startPeriod, endPeriod)
     }
 
     var timeText: String {
@@ -251,13 +251,13 @@ enum ImportWeekScope: String, CaseIterable, Identifiable {
 
     func title(detectedWeek: Int?) -> String {
         switch self {
-        case .autoDetected: return "按识别结果（自动单双周）"
+        case .autoDetected: return L.t("按识别结果（自动单双周）")
         case .screenshotWeek:
-            if let w = detectedWeek { return "仅第 \(w) 周（截图所示）" }
-            return "仅截图中的那一周"
-        case .oddWeeks: return "全部改为单周（1、3、5…）"
-        case .evenWeeks: return "全部改为双周（2、4、6…）"
-        case .everyWeek: return "全部改为每周都上"
+            if let w = detectedWeek { return L.t("仅第 {0} 周（截图所示）", w) }
+            return L.t("仅截图中的那一周")
+        case .oddWeeks: return L.t("全部改为单周（1、3、5…）")
+        case .evenWeeks: return L.t("全部改为双周（2、4、6…）")
+        case .everyWeek: return L.t("全部改为每周都上")
         }
     }
 

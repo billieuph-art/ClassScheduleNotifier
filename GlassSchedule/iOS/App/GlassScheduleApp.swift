@@ -4,6 +4,7 @@ import SwiftData
 @main
 struct GlassScheduleApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+    @AppStorage(L.key) private var language = ""
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
@@ -13,6 +14,11 @@ struct GlassScheduleApp: App {
     var body: some Scene {
         WindowGroup {
             RootView()
+                .environment(\.locale, Locale(identifier:L.resolve(language)))
+                .onChange(of:language,initial:true) { old, new in
+                    UserDefaults(suiteName:AppGroup.id)?.set(new,forKey:L.key)
+                    if old != new { Task { await AppCoordinator.shared.refreshAll(classifyPhotos:false) } }
+                }
                 .environmentObject(PhotoClassifier.shared)
         }
         .modelContainer(DataStore.shared.container)
@@ -34,21 +40,9 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
                      didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         SharedSettings.registerDefaults()
         NotificationScheduler.shared.configure()
-        // 即使不做远程推送，登记一次有助于侧载包出现在系统通知相关设置里
-        application.registerForRemoteNotifications()
         BackgroundScheduler.register()
         WatchSyncService.shared.activate()
         return true
-    }
-
-    func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
-        // 本地通知不依赖 device token；有回调说明系统已接受通知登记。
-        _ = deviceToken
-    }
-
-    func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {
-        // 侧载/无 aps 权限时会失败，本地通知仍可在用户允许后使用。
-        print("远程通知登记失败（侧载可忽略）：\(error.localizedDescription)")
     }
 }
 

@@ -5,10 +5,10 @@ enum ParseEngine {
 
     var label: String {
         switch self {
-        case .appleIntelligence: "Apple 智能识别"
-        case .rules: "本地规则识别"
-        case .calendar: "日历文件导入"
-        case .mixed: "智能 + 规则联合识别"
+        case .appleIntelligence: L.t("Apple 智能识别")
+        case .rules: L.t("本地规则识别")
+        case .calendar: L.t("日历文件导入")
+        case .mixed: L.t("智能 + 规则联合识别")
         }
     }
 
@@ -52,7 +52,15 @@ struct ImportOutcome {
 }
 
 enum ScheduleImporter {
-    static func parse(_ document: ExtractedDocument) async -> ImportOutcome {
+    static func parse(_ original: ExtractedDocument) async -> ImportOutcome {
+        if let rows = original.schoolRows {
+            return ImportOutcome(drafts: rows, engine: .rules, hasUnlabeledGridCells: original.schoolUnplaced)
+        }
+        let document = International.document(original)
+        if document.items.isEmpty, document.icsCourses.isEmpty,
+           let rows = International.records(document.plainText, slots: SharedSettings.periodSlots) {
+            return ImportOutcome(drafts: dedupe(rows), engine: .rules)
+        }
         let slots = SharedSettings.periodSlots
         if !document.icsCourses.isEmpty {
             return ImportOutcome(drafts: document.icsCourses, engine: .calendar, detectedTeachingWeek: nil)

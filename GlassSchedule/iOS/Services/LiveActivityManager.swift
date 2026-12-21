@@ -11,12 +11,12 @@ enum LiveActivityStartResult: Equatable {
 
     var message: String {
         switch self {
-        case .started(let name): return "已开启「\(name)」的实时活动，请看锁屏或灵动岛。"
-        case .alreadyRunning(let name): return "「\(name)」的实时活动已在显示。"
-        case .disabled: return "系统未允许实时活动。请到「设置 > Classio」或「设置 > 面容 ID 与密码 / 专注模式」中开启实时活动，并确认侧载时保留了小组件扩展。"
-        case .noUpcoming: return "近期没有可显示的课程。请先导入课表，或确认上课时间正确。"
-        case .ended: return "该课程已结束，无法开启实时活动。"
-        case .failed(let detail): return "启动失败：\(detail)"
+        case .started(let name): return L.t("已开启「{0}」的实时活动，请看锁屏或灵动岛。", name)
+        case .alreadyRunning(let name): return L.t("「{0}」的实时活动已在显示。", name)
+        case .disabled: return L.t("系统未允许实时活动。请到「设置 > Classio」或「设置 > 面容 ID 与密码 / 专注模式」中开启实时活动。")
+        case .noUpcoming: return L.t("近期没有可显示的课程。请先导入课表，或确认上课时间正确。")
+        case .ended: return L.t("该课程已结束，无法开启实时活动。")
+        case .failed(let detail): return L.t("启动失败：{0}", detail)
         }
     }
 
@@ -36,11 +36,11 @@ final class LiveActivityManager {
     var isEnabled: Bool { ActivityAuthorizationInfo().areActivitiesEnabled }
 
     var statusText: String {
-        if !isEnabled { return "系统未开启" }
+        if !isEnabled { return L.t("系统未开启") }
         if let activity = activities.first {
-            return "进行中：\(activity.attributes.courseName)"
+            return L.t("进行中：{0}", activity.attributes.courseName)
         }
-        return "已开启，当前没有进行中的实时活动"
+        return L.t("已开启，当前没有进行中的实时活动")
     }
 
     @discardableResult
@@ -59,7 +59,7 @@ final class LiveActivityManager {
         let attributes = CourseActivityAttributes(courseID: courseID, courseName: course.name,
                                                   periodText: course.periodText, teacher: course.teacher,
                                                   colorHex: course.colorHex)
-        let state = CourseActivityAttributes.ContentState(classroom: course.classroom.isEmpty ? "未设置教室" : course.classroom,
+        let state = CourseActivityAttributes.ContentState(classroom: course.classroom.isEmpty ? L.t("未设置教室") : course.classroom,
                                                           start: occurrence.start, end: occurrence.end)
         // staleDate 稍晚于下课，避免刚上课就被标成过期。
         let stale = occurrence.end.addingTimeInterval(5 * 60)

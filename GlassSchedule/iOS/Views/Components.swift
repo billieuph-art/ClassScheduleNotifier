@@ -62,7 +62,7 @@ struct CourseCard: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             if occurrence.isOngoing() {
-                Text("上课中").font(.caption.bold()).padding(.horizontal, 8).padding(.vertical, 4)
+                Text(L.t("上课中")).font(.caption.bold()).padding(.horizontal, 8).padding(.vertical, 4)
                     .glassEffect(.regular.tint(.green.opacity(0.5)), in: .capsule)
             }
         }
@@ -73,7 +73,7 @@ struct CourseCard: View {
 
     @ViewBuilder
     private func metaLabels(_ course: CourseSnapshot) -> some View {
-        Label(course.classroom.isEmpty ? "未设置教室" : course.classroom, systemImage: "mappin.and.ellipse")
+        Label(course.classroom.isEmpty ? L.t("未设置教室") : course.classroom, systemImage: "mappin.and.ellipse")
             .lineLimit(1)
             .minimumScaleFactor(0.8)
         Label(course.periodText, systemImage: "number")

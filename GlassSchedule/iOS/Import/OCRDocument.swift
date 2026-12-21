@@ -21,6 +21,8 @@ struct ExtractedDocument {
     var icsCourses: [CourseDraft] = []
     var printedCards: [PrintedCourseCard] = []
     var snapshotWeek: Int? = nil
+    var schoolRows: [CourseDraft]? = nil
+    var schoolUnplaced = false
 }
 
 enum LayoutRows {

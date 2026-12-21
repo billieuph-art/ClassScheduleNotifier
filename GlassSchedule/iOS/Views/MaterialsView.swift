@@ -28,7 +28,7 @@ struct MaterialsView: View {
                             } label: {
                                 HStack {
                                     Circle().fill(Color(hex: course.colorHex)).frame(width: 10, height: 10)
-                                    Text("\(course.name) · 复习资料")
+                                    Text(L.t("{0} · 复习资料", course.name))
                                     Spacer()
                                     Text("\(materialCount(named: course.name))").foregroundStyle(.secondary)
                                 }
@@ -41,10 +41,10 @@ struct MaterialsView: View {
             }
             .scrollContentBackground(.hidden)
             .background(GlassBackground())
-            .navigationTitle("复习资料")
+            .navigationTitle(L.t("复习资料"))
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("在“文件”中打开", systemImage: "folder") { openFilesApp() }
+                    Button(L.t("在“文件”中打开"), systemImage: "folder") { openFilesApp() }
                 }
             }
         }
@@ -52,8 +52,8 @@ struct MaterialsView: View {
 
     private var classifyCard: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Label("自动归类上课照片", systemImage: "apple.intelligence").font(.headline)
-            Text("按拍摄时间匹配课程，用 Apple 智能识别板书和 PPT，并在“照片”中按专业建文件夹、按课程建“复习资料”相簿。")
+            Label(L.t("自动归类上课照片"), systemImage: "apple.intelligence").font(.headline)
+            Text(L.t("授权后按拍摄时间匹配课程，在“照片”中按专业建文件夹、按课程建相簿。可在设置中关闭自动归类与文件副本。"))
                 .font(.subheadline).foregroundStyle(.secondary)
             if classifier.isRunning {
                 ProgressView(value: classifier.progress) { Text(classifier.status).font(.caption) }
@@ -61,11 +61,11 @@ struct MaterialsView: View {
                 Text(summary).font(.caption).foregroundStyle(.secondary)
             }
             HStack {
-                Button("归类最近 7 天") {
+                Button(L.t("归类最近 7 天")) {
                     Task { await classifier.classifyRecent(days: 7, requestAccessIfNeeded: true) }
                 }
                 .buttonStyle(.glassProminent)
-                Button("整个学期") {
+                Button(L.t("整个学期")) {
                     Task { await classifier.classifyRecent(days: 200, requestAccessIfNeeded: true) }
                 }
                 .buttonStyle(.glass)
@@ -113,8 +113,8 @@ struct CourseMaterialsView: View {
     var body: some View {
         ScrollView {
             if materials.isEmpty {
-                ContentUnavailableView("暂无资料", systemImage: "photo.on.rectangle",
-                                       description: Text("上课时拍下板书或 PPT，回到 App 后会自动归类到这里。"))
+                ContentUnavailableView(L.t("暂无资料"), systemImage: "photo.on.rectangle",
+                                       description: Text(L.t("上课时拍下板书或 PPT，回到 App 后会自动归类到这里。")))
                     .padding(.top, 60)
             } else {
                 LazyVGrid(columns: columns, spacing: 8) {
@@ -126,7 +126,7 @@ struct CourseMaterialsView: View {
                                 .frame(height: 104)
                                 .clipShape(.rect(cornerRadius: 12))
                                 .overlay(alignment: .bottomLeading) {
-                                    Text("第\(material.week)周")
+                                    Text(L.t("第{0}周", material.week))
                                         .font(.caption2.bold())
                                         .padding(.horizontal, 6).padding(.vertical, 3)
                                         .glassEffect(.regular, in: .capsule)
@@ -145,6 +145,8 @@ struct CourseMaterialsView: View {
 
 struct MaterialDetailView: View {
     let material: StudyMaterial
+    @State private var transcript: String?
+    @State private var reading = false
 
     var body: some View {
         ScrollView {
@@ -155,9 +157,17 @@ struct MaterialDetailView: View {
                     Text(material.title).font(.title3.bold())
                     Text(material.capturedAt, format: .dateTime.year().month().day().hour().minute())
                         .font(.caption).foregroundStyle(.secondary)
-                    if !material.summary.isEmpty { Text(material.summary) }
+                    if !material.summary.isEmpty { Text(material.summary).textSelection(.enabled) }
+                    if reading {
+                        ProgressView()
+                    } else if let transcript, !transcript.isEmpty {
+                        DisclosureGroup(L.t("识别原文")) { Text(transcript).textSelection(.enabled) }
+                    } else {
+                        if transcript != nil { Text(L.t("未读到文字，请检查照片权限或清晰度。")).font(.caption) }
+                        Button(L.t("查看识别原文")) { reading=true }
+                    }
                     if !material.keywords.isEmpty {
-                        HStack {
+                        LazyVGrid(columns:[GridItem(.adaptive(minimum:120))]) {
                             ForEach(material.keywords, id: \.self) { keyword in
                                 Text(keyword).font(.caption)
                                     .padding(.horizontal, 8).padding(.vertical, 4)
@@ -173,7 +183,14 @@ struct MaterialDetailView: View {
             .padding()
         }
         .background(GlassBackground())
-        .navigationTitle("资料详情")
+        .task(id:reading) {
+            guard reading else {return}
+            defer {reading=false}
+            guard let asset=PhotoLibraryService.asset(id:material.assetLocalIdentifier),
+                  let image=await PhotoLibraryService.image(for:asset,maxDimension:2560) else {transcript="";return}
+            transcript=await MaterialAnalyzer.transcription(image)
+        }
+        .navigationTitle(L.t("资料详情"))
         .navigationBarTitleDisplayMode(.inline)
     }
 }

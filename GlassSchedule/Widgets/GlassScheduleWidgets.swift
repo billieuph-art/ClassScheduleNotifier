@@ -63,7 +63,7 @@ struct CourseLiveActivityWidget: Widget {
                                     .minimumScaleFactor(0.8)
                             }
                             Spacer(minLength: 0)
-                            Text(context.isStale ? "已下课" : (Date.now < context.state.start ? "即将上课" : "上课中"))
+                            Text(context.isStale ? L.t("已下课") : (Date.now < context.state.start ? L.t("即将上课") : L.t("上课中")))
                                 .font(.caption2.weight(.semibold))
                                 .foregroundStyle(color)
                         }
@@ -128,7 +128,7 @@ struct CourseActivityView: View {
         default:
             // 锁屏横幅：倒计时居中，信息上下排布，避免左右分栏在小宽度上挤压
             VStack(spacing: 10) {
-                Text(context.isStale ? "已下课" : (Date.now < context.state.start ? "即将上课" : "正在上课"))
+                Text(context.isStale ? L.t("已下课") : (Date.now < context.state.start ? L.t("即将上课") : L.t("正在上课")))
                     .font(.caption.bold())
                     .foregroundStyle(color)
                     .frame(maxWidth: .infinity)
@@ -198,7 +198,7 @@ struct CountdownText: View {
         } else if now < state.end {
             Text(timerInterval: now...state.end, countsDown: true)
         } else {
-            Text("已下课")
+            Text(L.t("已下课"))
         }
     }
 }
@@ -220,7 +220,7 @@ struct CompactCountdownText: View {
                 Text(compactCountdownString(remaining))
                     .monospacedDigit()
             } else {
-                Text("结束")
+                Text(L.t("结束"))
             }
         }
     }
@@ -251,7 +251,7 @@ struct NextClassEntry: TimelineEntry {
 
 struct NextClassProvider: TimelineProvider {
     func placeholder(in context: Context) -> NextClassEntry {
-        let sample = CourseSnapshot(id: UUID(), name: "高等数学", classroom: "教三-305", teacher: "", major: "",
+        let sample = CourseSnapshot(id: UUID(), name: L.t("高等数学"), classroom: L.t("教三-305"), teacher: "", major: "",
                                     weekday: 1, startPeriod: 1, endPeriod: 2, startMinutes: 480, endMinutes: 575,
                                     weeks: [], colorHex: "4F8EF7")
         return NextClassEntry(date: .now,
@@ -294,8 +294,8 @@ struct NextClassWidget: Widget {
                                    startPoint: .topLeading, endPoint: .bottomTrailing)
                 }
         }
-        .configurationDisplayName("下一节课")
-        .description("显示下一节课的名称、教室和时间。")
+        .configurationDisplayName(L.t("下一节课"))
+        .description(L.t("显示下一节课的名称、教室和时间。"))
         .supportedFamilies([.systemSmall, .systemMedium, .accessoryRectangular, .accessoryInline, .accessoryCircular])
     }
 }
@@ -325,11 +325,11 @@ struct NextClassWidgetView: View {
                 }
             default:
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(occurrence.isOngoing(at: entry.date) ? "正在上课" : "下一节")
+                    Text(occurrence.isOngoing(at: entry.date) ? L.t("正在上课") : L.t("下一节"))
                         .font(.caption.bold())
                         .foregroundStyle(Color(hex: course.colorHex))
                     Text(course.name).font(.headline).lineLimit(2).minimumScaleFactor(0.75)
-                    Label(course.classroom.isEmpty ? "未设置教室" : course.classroom, systemImage: "mappin.and.ellipse")
+                    Label(course.classroom.isEmpty ? L.t("未设置教室") : course.classroom, systemImage: "mappin.and.ellipse")
                         .font(.caption)
                         .lineLimit(1)
                         .minimumScaleFactor(0.8)
@@ -339,7 +339,7 @@ struct NextClassWidgetView: View {
                         .minimumScaleFactor(0.8)
                     Spacer(minLength: 0)
                     if family == .systemMedium {
-                        Text("今天还有 \(entry.remainingToday) 节课").font(.caption2).foregroundStyle(.secondary)
+                        Text(L.t("今天还有 {0} 节课", entry.remainingToday)).font(.caption2).foregroundStyle(.secondary)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -347,7 +347,7 @@ struct NextClassWidgetView: View {
         } else {
             VStack(spacing: 4) {
                 Image(systemName: "checkmark.circle")
-                Text("近期没有课").font(.caption)
+                Text(L.t("近期没有课")).font(.caption)
             }
         }
     }
