@@ -97,7 +97,7 @@ jobs:
             fi
 
             # Set executable permissions before signing; never mutate app bundle after sealing.
-            test "$(plutil -extract CFBundleVersion raw "$APP/Info.plist")" = "39"
+            test "$(plutil -extract CFBundleVersion raw "$APP/Info.plist")" = "40"
             test "$(plutil -extract CFBundleShortVersionString raw "$APP/Info.plist")" = "2.0"
             chmod +x "$APP/GlassSchedule"
             if [ -d "$APP/PlugIns" ]; then
@@ -179,20 +179,18 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          gh release create classio-2.0-39 \
+          gh release create classio-2.0-40 \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest \
-            --title 'Classio 2.0 (Build 39)' \
+            --title 'Classio 2.0 (Build 40)' \
             GlassSchedule/GlassSchedule-sideload.ipa \
             GlassSchedule/GlassSchedule-sideload-lite.ipa \
             --notes-file - <<'NOTES'
-          ## Build 39 课表识别更新
+          ## Build 40 外观与动效
 
-          - 改进土耳其语与英语双语清单的识别，分别提取课程代码、课名、教师、星期、时间和地点。
-          - 根据中文节次区分课程和午餐等活动，改进繁中与英文混排的课名识别。
-          - 用同页文字核对日英课名的等级数字，减少西班牙语和意大利语课名末尾多读字母的情况。
-          - 支持意大利语星期表头和分行显示的起止时间。应用界面仍支持八种语言。
-
-          多班课表请先截出目标班级，并保留星期和时间列。缺少教师和教室的课程需要在预览中手动勾选。
+          - 点击课表右上角的加号，添加页从加号展开至全屏。点击课程卡片打开编辑页，关闭时收回到对应位置。
+          - 切换周次时，课表按翻页方向滑动。优化了今天、明天、课表导入、复习资料和设置页面的过渡。开启系统“减弱动态效果”后，动画会简化。
+          - 在“设置 → 背景配色”中选择六种预设或自选颜色。背景随系统切换明暗，保留原有课程颜色。
+          - 浅色和深色图标统一使用日历与时钟图案。要让图标跟随系统，请长按主屏幕空白处，选择“编辑 → 自定义 → 深色 → 自动”。
 
           ## iPhone 侧载
           适用于 iOS 26 或更高版本。两个包均需自行重签，任选一个即可。覆盖安装前建议备份课表。

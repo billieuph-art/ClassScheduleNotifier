@@ -3,6 +3,8 @@ import SwiftData
 import SwiftUI
 
 struct MaterialsView: View {
+    @Namespace private var motion
+    @Environment(\.accessibilityReduceMotion) private var reduce
     @Query(sort: [SortDescriptor(\Course.name)]) private var courses: [Course]
     @EnvironmentObject private var classifier: PhotoClassifier
 
@@ -25,14 +27,17 @@ struct MaterialsView: View {
                         ForEach(list) { course in
                             NavigationLink {
                                 CourseMaterialsView(courseName: course.name, major: major)
+                                    .motionDestination(course.id, in: motion)
                             } label: {
                                 HStack {
                                     Circle().fill(Color(hex: course.colorHex)).frame(width: 10, height: 10)
                                     Text(L.t("{0} · 复习资料", course.name))
                                     Spacer()
                                     Text("\(materialCount(named: course.name))").foregroundStyle(.secondary)
+                                        .contentTransition(reduce ? .opacity : .numericText())
                                 }
                             }
+                            .motionSource(course.id, in: motion, radius: 16)
                         }
                     } header: {
                         Label(major, systemImage: "folder")
@@ -75,6 +80,7 @@ struct MaterialsView: View {
         .padding(18)
         .glassEffect(.regular, in: .rect(cornerRadius: 24))
         .padding(.vertical, 4)
+        .animation(reduce ? .easeOut(duration: 0.14) : .smooth(duration: 0.3), value: classifier.isRunning)
     }
 
     /// 同一门课一周多次上课时只显示一次。
@@ -96,6 +102,7 @@ struct MaterialsView: View {
 }
 
 struct CourseMaterialsView: View {
+    @Namespace private var motion
     let courseName: String
     let major: String
 
@@ -121,6 +128,7 @@ struct CourseMaterialsView: View {
                     ForEach(materials) { material in
                         NavigationLink {
                             MaterialDetailView(material: material)
+                                .motionDestination(material.assetLocalIdentifier, in: motion)
                         } label: {
                             AssetThumbnail(localIdentifier: material.assetLocalIdentifier)
                                 .frame(height: 104)
@@ -133,6 +141,8 @@ struct CourseMaterialsView: View {
                                         .padding(4)
                                 }
                         }
+                        .buttonStyle(CardPress())
+                        .motionSource(material.assetLocalIdentifier, in: motion, radius: 12)
                     }
                 }
                 .padding()
@@ -144,6 +154,7 @@ struct CourseMaterialsView: View {
 }
 
 struct MaterialDetailView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduce
     let material: StudyMaterial
     @State private var transcript: String?
     @State private var reading = false
@@ -176,6 +187,7 @@ struct MaterialDetailView: View {
                         }
                     }
                 }
+                .animation(reduce ? .easeOut(duration: 0.14) : .smooth(duration: 0.3), value: reading)
                 .padding(16)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .glassEffect(.regular, in: .rect(cornerRadius: 20))
@@ -214,7 +226,9 @@ struct AssetThumbnail: View {
         .clipped()
         .task(id: localIdentifier) {
             guard let asset = PhotoLibraryService.asset(id: localIdentifier) else { return }
-            image = await PhotoLibraryService.image(for: asset, maxDimension: targetSize)
+            let loaded = await PhotoLibraryService.image(for: asset, maxDimension: targetSize)
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration: 0.2)) { image = loaded }
         }
     }
 }

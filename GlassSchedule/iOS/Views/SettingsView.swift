@@ -2,6 +2,7 @@ import SwiftData
 import SwiftUI
 
 struct SettingsView: View {
+    @Namespace private var motion
     @AppStorage(L.key) private var language = ""
     @Environment(\.modelContext) private var context
     @Query private var courses: [Course]
@@ -31,6 +32,7 @@ struct SettingsView: View {
         NavigationStack {
             Form {
                 Section {
+                    ThemeLink(space: motion)
                     Picker(L.t("语言"), selection:$language) {
                         Text(L.t("跟随系统")).tag("")
                         ForEach(L.languages.indices, id:\.self) { index in
@@ -43,7 +45,11 @@ struct SettingsView: View {
                 }
                 Section(L.t("学期")) {
                     DatePicker(L.t("第 1 周周一"), selection: semesterStart, displayedComponents: .date)
-                    NavigationLink(L.t("作息时间（每节课的时间）")) { PeriodTableEditor() }
+                    NavigationLink(L.t("作息时间（每节课的时间）")) {
+                        PeriodTableEditor().motionDestination("periods", in: motion)
+                    }
+                    .accessibilityIdentifier("periods")
+                    .motionSource("periods", in: motion, radius: 14)
                     Toggle(L.t("课表显示周末"), isOn: $showWeekend)
                 }
 
@@ -97,7 +103,10 @@ struct SettingsView: View {
                 }
 
                 Section {
-                    NavigationLink(L.t("隐私政策")) { ClassioPrivacyView() }
+                    NavigationLink(L.t("隐私政策")) {
+                        ClassioPrivacyView().motionDestination("privacy", in: motion)
+                    }
+                    .motionSource("privacy", in: motion, radius: 14)
                     Link(L.t("联系技术支持"), destination: URL(string: "mailto:billieuph@gmail.com")!)
                     LabeledContent(L.t("版本"), value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0")
                 }
@@ -158,6 +167,7 @@ struct SettingsView: View {
 }
 
 struct PeriodTableEditor: View {
+    @Environment(\.accessibilityReduceMotion) private var reduce
     @State private var slots = SharedSettings.periodSlots
     @State private var durationMinutes = SharedSettings.periodDurationMinutes
     @State private var breakMinutes = SharedSettings.periodBreakMinutes
@@ -218,6 +228,9 @@ struct PeriodTableEditor: View {
                 Text(L.t("根据每门课的节次重新计算上下课时间。"))
             }
         }
+        .scrollContentBackground(.hidden)
+        .background(GlassBackground())
+        .animation(reduce ? .easeOut(duration: 0.14) : .smooth(duration: 0.3), value: slots.count)
         .navigationTitle(L.t("作息时间"))
         .onChange(of: durationMinutes) { _, newValue in
             SharedSettings.periodDurationMinutes = newValue
@@ -290,5 +303,122 @@ struct PeriodTableEditor: View {
                 minutes.wrappedValue = (c.hour ?? 0) * 60 + (c.minute ?? 0)
             }
         )
+    }
+}
+
+private struct ThemeLink: View {
+    let space: Namespace.ID
+    @Environment(\.colorScheme) private var scheme
+    @AppStorage(BackgroundTheme.key) private var theme = BackgroundTheme.aurora
+    @AppStorage(BackgroundTheme.tintKey) private var tint = "7295ED"
+
+    var body: some View {
+        NavigationLink {
+            ThemePicker().motionDestination("theme", in: space)
+        } label: {
+            HStack(spacing: 12) {
+                Circle().fill(LinearGradient(colors: theme.palette(dark: scheme == .dark, tint: tint),
+                                             startPoint: .topLeading, endPoint: .bottomTrailing))
+                    .overlay(Circle().stroke(.primary.opacity(0.12)))
+                    .frame(width: 30, height: 30)
+                Text(L.t("背景配色"))
+                Spacer()
+                Text(theme.title).foregroundStyle(.secondary)
+            }
+        }
+        .accessibilityIdentifier("themePicker")
+        .motionSource("theme", in: space, radius: 16)
+    }
+}
+
+private struct ThemePicker: View {
+    @Environment(\.accessibilityReduceMotion) private var reduce
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.dynamicTypeSize) private var type
+    @AppStorage(BackgroundTheme.key) private var theme = BackgroundTheme.aurora
+    @AppStorage(BackgroundTheme.tintKey) private var tint = "7295ED"
+    @Namespace private var selection
+
+    private var color: Binding<Color> {
+        Binding(get: { Color(hex: tint) }, set: { value in
+            tint = value.hexString
+            theme = .custom
+        })
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 14),
+                                         count: type.isAccessibilitySize ? 1 : 2), spacing: 16) {
+                    ForEach(BackgroundTheme.allCases.filter { $0 != .custom }) { item in
+                        Button { theme = item } label: {
+                            VStack(alignment: .leading, spacing: 10) {
+                                swatch(item)
+                                Text(item.title).font(.subheadline.weight(.medium)).padding(.horizontal, 6)
+                            }
+                            .contentShape(.rect)
+                        }
+                        .buttonStyle(CardPress())
+                        .accessibilityIdentifier("theme." + item.id)
+                        .accessibilityAddTraits(theme == item ? .isSelected : [])
+                    }
+                }
+                HStack(spacing: 16) {
+                    Button { theme = .custom } label: {
+                        HStack(spacing: 10) {
+                            swatch(.custom, height: 46).frame(width: 54)
+                            Text(BackgroundTheme.custom.title)
+                        }
+                    }
+                    .buttonStyle(CardPress())
+                    .accessibilityIdentifier("theme.custom")
+                    .accessibilityAddTraits(theme == .custom ? .isSelected : [])
+                    Spacer()
+                    ColorPicker(BackgroundTheme.custom.title, selection: color, supportsOpacity: false)
+                        .labelsHidden()
+                }
+                .padding(14)
+                .glassEffect(.regular, in: .rect(cornerRadius: 24))
+                Text(L.t("背景会跟随系统切换浅色和深色，课程颜色保持不变。"))
+                    .font(.footnote).foregroundStyle(.secondary).padding(.horizontal, 6)
+            }
+            .padding(20)
+            .animation(reduce ? .easeOut(duration: 0.15) : .snappy(duration: 0.34), value: theme)
+        }
+        .navigationTitle(L.t("背景配色"))
+        .background(GlassBackground())
+    }
+
+    private func swatch(_ item: BackgroundTheme, height: CGFloat = 100) -> some View {
+        let colors = item.palette(dark: scheme == .dark, tint: tint)
+        let shape = RoundedRectangle(cornerRadius: height > 60 ? 22 : 14)
+        return MeshGradient(width: 3, height: 3, points: [
+            SIMD2<Float>(0,0), SIMD2(0.5,0), SIMD2(1,0),
+            SIMD2(0,0.5), SIMD2(0.65,0.62), SIMD2(1,0.5),
+            SIMD2(0,1), SIMD2(0.5,1), SIMD2(1,1)
+        ], colors: colors)
+        .frame(maxWidth: .infinity, minHeight: height, maxHeight: height)
+        .clipShape(shape)
+        .overlay(shape.strokeBorder(.primary.opacity(0.12)))
+        .overlay(alignment: .bottomTrailing) {
+            if theme == item {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.title2).symbolRenderingMode(.palette)
+                    .foregroundStyle(.background, .primary)
+                    .padding(10)
+                    .transition(reduce ? .opacity : .scale(scale: 0.76).combined(with: .opacity))
+            }
+        }
+        .overlay {
+            if theme == item {
+                if reduce {
+                    shape.strokeBorder(.primary, lineWidth: 2)
+                } else {
+                    shape.strokeBorder(.primary, lineWidth: 2)
+                        .matchedGeometryEffect(id: "outline", in: selection)
+                }
+            }
+        }
     }
 }

@@ -28,6 +28,7 @@ struct ClassioPrivacyView: View {
             .textSelection(.enabled)
             .padding()
         }
+        .background(GlassBackground())
         .navigationTitle(L.t("隐私政策"))
         .navigationBarTitleDisplayMode(.inline)
     }

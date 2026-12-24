@@ -273,3 +273,12 @@
 "今天的课" = "Today’s classes";
 "下一节课倒计时" = "Class countdown";
 "整理上课照片" = "Organize photos";
+"背景配色" = "Background";
+"极光" = "Aurora";
+"海湾" = "Lagoon";
+"杏霞" = "Apricot";
+"薄荷" = "Mint";
+"鸢尾" = "Iris";
+"月岩" = "Moonstone";
+"自选颜色" = "Custom color";
+"背景会跟随系统切换浅色和深色，课程颜色保持不变。" = "The background follows light and dark mode. Course colors stay the same.";

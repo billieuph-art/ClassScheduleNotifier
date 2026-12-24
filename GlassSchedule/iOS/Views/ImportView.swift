@@ -3,6 +3,8 @@ import SwiftData
 import SwiftUI
 
 struct ImportView: View {
+    @Namespace private var motion
+    @Environment(\.accessibilityReduceMotion) private var reduce
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var context
     @Query private var existing: [Course]
@@ -26,13 +28,14 @@ struct ImportView: View {
 
     var body: some View {
         NavigationStack {
-            Group {
+            ZStack {
                 if outcome != nil {
-                    previewList
+                    previewList.transition(reduce ? .opacity : .move(edge: .trailing).combined(with: .opacity))
                 } else {
-                    sourcePicker
+                    sourcePicker.transition(reduce ? .opacity : .offset(x: -38).combined(with: .opacity))
                 }
             }
+            .animation(reduce ? .easeOut(duration: 0.14) : .smooth(duration: 0.36), value: outcome != nil)
             .background(GlassBackground())
             .navigationTitle(outcome == nil ? L.t("导入课程表") : L.t("确认课程"))
             .navigationBarTitleDisplayMode(.inline)
@@ -74,7 +77,9 @@ struct ImportView: View {
             } message: {
                 Text(errorMessage ?? "")
             }
-            .sheet(isPresented: $showPaste) { pasteSheet }
+            .sheet(isPresented: $showPaste) {
+                pasteSheet.motionDestination("paste", in: motion)
+            }
         }
     }
 
@@ -105,9 +110,11 @@ struct ImportView: View {
                         Button { showPaste = true } label: {
                             sourceRow("doc.on.clipboard", L.t("粘贴文字"), L.t("从网页或聊天里复制的课表文字"))
                         }
+                        .accessibilityIdentifier("pasteTable")
+                        .motionSource("paste", in: motion, radius: 22)
                     }
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(CardPress())
                 .disabled(isProcessing)
 
                 versionLabel
@@ -117,6 +124,7 @@ struct ImportView: View {
                     .padding(.top, 6)
             }
             .padding()
+            .animation(reduce ? .easeOut(duration: 0.14) : .smooth(duration: 0.32), value: isProcessing)
         }
     }
 
@@ -159,10 +167,15 @@ struct ImportView: View {
     private var pasteSheet: some View {
         NavigationStack {
             TextEditor(text: $pastedText)
+                .scrollContentBackground(.hidden)
                 .padding()
+                .background(GlassBackground())
                 .navigationTitle(L.t("粘贴课表文字"))
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button(L.t("取消"), systemImage: "xmark", role: .cancel) { showPaste = false }
+                    }
                     ToolbarItem(placement: .confirmationAction) {
                         Button(L.t("识别"), role: .confirm) {
                             showPaste = false
@@ -382,6 +395,7 @@ struct ImportView: View {
 }
 
 private struct DraftRow: View {
+    @Environment(\.accessibilityReduceMotion) private var reduce
     @Binding var draft: CourseDraft
     let needsWeek: Bool
     @State private var expanded = false
@@ -391,10 +405,11 @@ private struct DraftRow: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Button {
-                    draft.isIncluded.toggle()
+                    withAnimation(.easeOut(duration: 0.18)) { draft.isIncluded.toggle() }
                 } label: {
                     Image(systemName: draft.isIncluded ? "checkmark.circle.fill" : "circle")
                         .font(.title3)
+                        .contentTransition(.symbolEffect(.replace))
                         .foregroundStyle(draft.isIncluded ? Color.accentColor : .secondary)
                 }
                 .buttonStyle(.plain)
@@ -413,7 +428,7 @@ private struct DraftRow: View {
                     Text(needsWeek ? L.t("教学周待选") : draft.weeks.isEmpty ? L.t("每周") : draft.weeks.map(String.init).joined(separator:", ")).font(.caption2).foregroundStyle(.tertiary)
                 }
                 Spacer()
-                Button(expanded ? L.t("完成") : L.t("修改")) { withAnimation { expanded.toggle() } }
+                Button(expanded ? L.t("完成") : L.t("修改")) { withAnimation(reduce ? .easeOut(duration: 0.14) : .snappy(duration: 0.33)) { expanded.toggle() } }
                     .buttonStyle(.glass)
                     .controlSize(.small)
             }

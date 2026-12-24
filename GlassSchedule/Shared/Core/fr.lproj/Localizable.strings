@@ -273,3 +273,12 @@
 "今天的课" = "Cours du jour";
 "下一节课倒计时" = "Compte à rebours";
 "整理上课照片" = "Trier les photos";
+"背景配色" = "Arrière-plan";
+"极光" = "Aurore";
+"海湾" = "Lagon";
+"杏霞" = "Abricot";
+"薄荷" = "Menthe";
+"鸢尾" = "Iris";
+"月岩" = "Pierre de lune";
+"自选颜色" = "Couleur personnalisée";
+"背景会跟随系统切换浅色和深色，课程颜色保持不变。" = "Le fond suit le mode clair ou sombre du système. Les couleurs des cours restent identiques.";

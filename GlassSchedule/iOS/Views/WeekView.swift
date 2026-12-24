@@ -9,8 +9,42 @@ struct WeekView: View {
     @AppStorage(SharedSettings.Key.showWeekend, store: SharedSettings.defaults) private var showWeekend = false
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var week: Int?
-    @State private var editing: Course?
-    @State private var creating = false
+    @Namespace private var motion
+    @Environment(\.accessibilityReduceMotion) private var reduce
+    @Environment(\.layoutDirection) private var direction
+    @State private var editor: Editor?
+    @State private var forward = true
+
+    private enum Source: Hashable {
+        case add
+        case course(UUID, Int)
+    }
+
+    private struct Editor: Identifiable {
+        let id: Source
+        let course: Course?
+    }
+
+    private func edit(_ course: Course) {
+        editor = Editor(id: .course(course.id, displayedWeek), course: course)
+    }
+
+    private func selectWeek(_ value: Int?) {
+        let target = value ?? currentWeek
+        guard target != displayedWeek else { return }
+        forward = target > displayedWeek
+        withAnimation(reduce ? .easeOut(duration: 0.14) : .smooth(duration: 0.35)) {
+            week = value
+        }
+    }
+
+    private var pageTurn: AnyTransition {
+        guard !reduce else { return .opacity }
+        let dx: CGFloat = forward == (direction == .leftToRight) ? 46 : -46
+        return .asymmetric(insertion: .offset(x: dx).combined(with: .opacity),
+                           removal: .offset(x: -dx).combined(with: .opacity))
+    }
+
     @State private var gridWidth: CGFloat = 0
 
     private let headerHeight: CGFloat = 40
@@ -36,32 +70,9 @@ struct WeekView: View {
             ScrollView {
                 VStack(spacing: 12) {
                     weekPicker
-                    if typeSize >= .xxLarge {
-                        ForEach(days,id:\.self) { day in
-                            let daily = courses.filter {
-                                $0.weekday == day && $0.snapshot.occurs(inWeek:displayedWeek)
-                            }.sorted { resolvedStart($0) < resolvedStart($1) }
-                            VStack(alignment:.leading,spacing:12) {
-                                Text(L.day(day) + " · " + dateText(for:day)).font(.headline)
-                                if daily.isEmpty { Text("—") }
-                                ForEach(daily) { course in
-                                    Button { editing = course } label: {
-                                        VStack(alignment:.leading) {
-                                            Text(course.name).bold()
-                                            Text(course.snapshot.timeText)
-                                            if !course.classroom.isEmpty { Text(course.classroom) }
-                                            if !course.teacher.isEmpty { Text(course.teacher) }
-                                        }
-                                        .multilineTextAlignment(.leading)
-                                        .fixedSize(horizontal:false,vertical:true)
-                                        .frame(maxWidth:.infinity,alignment:.leading)
-                                        .padding()
-                                        .background(.thinMaterial,in:.rect(cornerRadius:14))
-                                    }
-                                }
-                            }.frame(maxWidth:.infinity,alignment:.leading)
-                        }
-                    } else { grid }
+                    weekPage
+                        .id(displayedWeek)
+                        .transition(pageTurn)
                 }
                 .padding(.horizontal, 10)
                 .padding(.bottom, 20)
@@ -70,31 +81,71 @@ struct WeekView: View {
             .navigationTitle(L.t("课表"))
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button(L.t("添加课程"), systemImage: "plus") { creating = true }
+                    Button(L.t("添加课程"), systemImage: "plus") {
+                        editor = Editor(id: .add, course: nil)
+                    }
+                    .accessibilityIdentifier("addCourse")
+                    .motionSource(Source.add, in: motion, radius: 24)
                 }
             }
-            .sheet(item: $editing) { CourseEditorView(course: $0) }
-            .sheet(isPresented: $creating) { CourseEditorView(course: nil) }
+            .fullScreenCover(item: $editor) { target in
+                CourseEditorView(course: target.course)
+                    .motionDestination(target.id, in: motion)
+            }
+        }
+    }
+
+    @ViewBuilder private var weekPage: some View {
+        VStack(spacing: 12) {
+            if typeSize >= .xxLarge {
+                ForEach(days,id:\.self) { day in
+                    let daily = courses.filter {
+                        $0.weekday == day && $0.snapshot.occurs(inWeek:displayedWeek)
+                    }.sorted { resolvedStart($0) < resolvedStart($1) }
+                    VStack(alignment:.leading,spacing:12) {
+                        Text(L.day(day) + " · " + dateText(for:day)).font(.headline)
+                        if daily.isEmpty { Text("—") }
+                        ForEach(daily) { course in
+                            Button { edit(course) } label: {
+                                VStack(alignment:.leading) {
+                                    Text(course.name).bold()
+                                    Text(course.snapshot.timeText)
+                                    if !course.classroom.isEmpty { Text(course.classroom) }
+                                    if !course.teacher.isEmpty { Text(course.teacher) }
+                                }
+                                .multilineTextAlignment(.leading)
+                                .fixedSize(horizontal:false,vertical:true)
+                                .frame(maxWidth:.infinity,alignment:.leading)
+                                .padding()
+                                .background(.thinMaterial,in:.rect(cornerRadius:14))
+                            }
+                            .buttonStyle(CardPress())
+                            .motionSource(Source.course(course.id, displayedWeek), in: motion, radius: 14)
+                        }
+                    }.frame(maxWidth:.infinity,alignment:.leading)
+                }
+            } else { grid }
         }
     }
 
     private var weekPicker: some View {
         GlassEffectContainer {
             HStack {
-                Button(L.t("上一周"), systemImage: "chevron.left") { week = max(1, displayedWeek - 1) }
+                Button(L.t("上一周"), systemImage: "chevron.left") { selectWeek(max(1, displayedWeek - 1)) }
                     .labelStyle(.iconOnly)
                     .buttonStyle(.glass)
                 Spacer()
                 VStack(spacing: 0) {
                     Text(L.t("第 {0} 周", displayedWeek)).font(.headline)
+                        .contentTransition(reduce ? .opacity : .numericText(value: Double(displayedWeek)))
                     if displayedWeek != currentWeek {
-                        Button(L.t("回到本周")) { week = nil }.font(.caption)
+                        Button(L.t("回到本周")) { selectWeek(nil) }.font(.caption)
                     } else {
                         Text(L.t("本周")).font(.caption).foregroundStyle(.secondary)
                     }
                 }
                 Spacer()
-                Button(L.t("下一周"), systemImage: "chevron.right") { week = min(30, displayedWeek + 1) }
+                Button(L.t("下一周"), systemImage: "chevron.right") { selectWeek(min(30, displayedWeek + 1)) }
                     .labelStyle(.iconOnly)
                     .buttonStyle(.glass)
             }
@@ -156,11 +207,16 @@ struct WeekView: View {
                 let end = resolvedEnd(course)
                 let top = yOffset(for: start, ppm: metrics.pointsPerMinute)
                 let height = max(26, CGFloat(max(1, end - start)) * metrics.pointsPerMinute - 3)
-                CourseBlock(course: course, compact: metrics.compactHeaders)
-                    .frame(width: max(28, metrics.columnWidth - 4), height: height)
-                    .offset(x: metrics.periodColumnWidth + column * metrics.columnWidth + 2,
-                            y: headerHeight + top + 1)
-                    .onTapGesture { editing = course }
+                Button { edit(course) } label: {
+                    CourseBlock(course: course, compact: metrics.compactHeaders)
+                        .frame(width: max(28, metrics.columnWidth - 4), height: height)
+                        .contentShape(.rect(cornerRadius: 10))
+                }
+                .buttonStyle(CardPress())
+                .accessibilityIdentifier("weekCourse")
+                .motionSource(Source.course(course.id, displayedWeek), in: motion, radius: 10)
+                .offset(x: metrics.periodColumnWidth + column * metrics.columnWidth + 2,
+                        y: headerHeight + top + 1)
             }
         }
         .frame(maxWidth: .infinity, alignment: .topLeading)

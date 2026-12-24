@@ -273,3 +273,12 @@
 "今天的课" = "Clases de hoy";
 "下一节课倒计时" = "Cuenta atrás";
 "整理上课照片" = "Organizar fotos";
+"背景配色" = "Fondo";
+"极光" = "Aurora";
+"海湾" = "Laguna";
+"杏霞" = "Albaricoque";
+"薄荷" = "Menta";
+"鸢尾" = "Iris";
+"月岩" = "Piedra lunar";
+"自选颜色" = "Color personalizado";
+"背景会跟随系统切换浅色和深色，课程颜色保持不变。" = "El fondo se adapta al modo claro u oscuro del sistema. Los colores de las clases se mantienen.";

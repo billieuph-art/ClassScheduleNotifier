@@ -1,9 +1,16 @@
-# Classio 2.0 · Build 39
+# Classio 2.0 · Build 40
 
-适用于 iOS 26 或更高版本的 iPhone。可在 [GitHub 正式发行页](https://github.com/billieuph-art/ClassScheduleNotifier/releases/tag/classio-2.0-39) 下载。两个 IPA 均需自行重签，任选一个即可。
+适用于 iOS 26 或更高版本的 iPhone。可在 [GitHub 正式发行页](https://github.com/billieuph-art/ClassScheduleNotifier/releases/tag/classio-2.0-40) 下载。两个 IPA 均需自行重签，任选一个即可。
 
 - **GlassSchedule-sideload-lite.ipa** 只含主程序，适合无法为扩展签名的用户。
 - **GlassSchedule-sideload.ipa** 还含小组件和实时活动扩展。签名时请保留扩展并为两个目标正确配置同一 App Group。共享数据依赖签名权限。
+
+## Build 40 外观与动效
+
+- 点击课表右上角的加号，添加页从加号展开至全屏。点击课程卡片打开编辑页，关闭时收回到对应位置。
+- 切换周次时，课表按翻页方向滑动。优化了今天、明天、课表导入、复习资料和设置页面的过渡。开启系统“减弱动态效果”后，动画会简化。
+- 在“设置 → 背景配色”中选择六种预设或自选颜色。背景随系统切换明暗，保留原有课程颜色。
+- 浅色和深色图标统一使用日历与时钟图案。要让图标跟随系统，请长按主屏幕空白处，选择“编辑 → 自定义 → 深色 → 自动”。
 
 ## Build 39 课表识别更新
 

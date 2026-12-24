@@ -50,6 +50,7 @@ struct CourseEditorView: View {
             Form {
                 Section(L.t("课程")) {
                     TextField(L.t("课程名称"), text: $name)
+                        .accessibilityIdentifier("courseName")
                     TextField(L.t("教室"), text: $classroom)
                     TextField(L.t("教师"), text: $teacher)
                     TextField(L.t("专业（用于资料归档文件夹）"), text: $major)
@@ -93,9 +94,11 @@ struct CourseEditorView: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(L.t("取消"), systemImage: "xmark", role: .cancel) { dismiss() }
+                        .accessibilityIdentifier("cancelCourse")
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(L.t("保存"), systemImage: "checkmark", role: .confirm) { save() }
+                        .accessibilityIdentifier("saveCourse")
                         .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
             }

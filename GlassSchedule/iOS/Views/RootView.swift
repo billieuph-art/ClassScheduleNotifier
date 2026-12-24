@@ -24,6 +24,8 @@ struct RootView: View {
 struct OnboardingView: View {
     var onFinish: () -> Void
     @State private var working = false
+    @State private var appeared = false
+    @Environment(\.accessibilityReduceMotion) private var reduce
 
     var body: some View {
         ZStack {
@@ -35,13 +37,15 @@ struct OnboardingView: View {
                     .font(.system(size: 64))
                     .padding(28)
                     .glassEffect(.regular.interactive(), in: .circle)
+                    .scaleEffect(appeared || reduce ? 1 : 0.86)
+                    .animation(.spring(duration: 0.52, bounce: 0.18), value: appeared)
                 Text("Classio").font(.largeTitle.bold())
                 GlassEffectContainer(spacing: 12) {
                     VStack(alignment: .leading, spacing: 12) {
-                        feature("doc.viewfinder", L.t("截图或 PDF 一键导入课表"), L.t("在本机识别课程、教室与节次"))
-                        feature("bell.badge", L.t("上课前 20 分钟提醒"), L.t("实时活动在锁屏与灵动岛倒计时"))
-                        feature("photo.stack", L.t("上课照片自动归档"), L.t("授权后按专业与课程整理复习资料"))
-                        feature("iphone.gen3", L.t("锁屏实时活动"), L.t("上课倒计时显示在灵动岛"))
+                        feature(0, "doc.viewfinder", L.t("截图或 PDF 一键导入课表"), L.t("在本机识别课程、教室与节次"))
+                        feature(1, "bell.badge", L.t("上课前 20 分钟提醒"), L.t("实时活动在锁屏与灵动岛倒计时"))
+                        feature(2, "photo.stack", L.t("上课照片自动归档"), L.t("授权后按专业与课程整理复习资料"))
+                        feature(3, "iphone.gen3", L.t("锁屏实时活动"), L.t("上课倒计时显示在灵动岛"))
                     }
                 }
                 Spacer()
@@ -61,9 +65,10 @@ struct OnboardingView: View {
             .padding(24)
             }
         }
+        .onAppear { appeared = true }
     }
 
-    private func feature(_ symbol: String, _ title: String, _ subtitle: String) -> some View {
+    private func feature(_ index: Int, _ symbol: String, _ title: String, _ subtitle: String) -> some View {
         HStack(spacing: 14) {
             Image(systemName: symbol).font(.title2).frame(width: 36)
             VStack(alignment: .leading) {
@@ -74,5 +79,8 @@ struct OnboardingView: View {
         }
         .padding(14)
         .glassEffect(.regular, in: .rect(cornerRadius: 18))
+        .opacity(appeared ? 1 : 0)
+        .offset(y: appeared || reduce ? 0 : 16)
+        .animation(reduce ? .easeOut(duration: 0.14) : .smooth(duration: 0.38).delay(Double(index) * 0.055), value: appeared)
     }
 }
