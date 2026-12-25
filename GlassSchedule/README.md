@@ -1,9 +1,26 @@
-# Classio 2.0 · Build 40
+# Classio 2.0 · Build 41
 
-适用于 iOS 26 或更高版本的 iPhone。可在 [GitHub 正式发行页](https://github.com/billieuph-art/ClassScheduleNotifier/releases/tag/classio-2.0-40) 下载。两个 IPA 均需自行重签，任选一个即可。
+适用于 iOS 26 或更高版本的 iPhone。可在 [GitHub 正式发行页](https://github.com/billieuph-art/ClassScheduleNotifier/releases/tag/classio-2.0-41) 下载。两个 IPA 均需自行重签，任选一个即可。
 
 - **GlassSchedule-sideload-lite.ipa** 只含主程序，适合无法为扩展签名的用户。
 - **GlassSchedule-sideload.ipa** 还含小组件和实时活动扩展。签名时请保留扩展并为两个目标正确配置同一 App Group。共享数据依赖签名权限。
+
+## Build 41 动画修复
+
+- 周课表在可见区域内翻页，避免课程和时间重叠。大字体模式保留按天排列的课程列表。
+- 点开窄列课程时仅放大卡片底色，让课程名和教室留在原位，收回时不会盖住编辑页。
+- 粘贴课表后先关闭输入窗口，再开始识别。进度提示放在导入按钮下方，短任务无需显示。
+- 识别预览中的课程摘要和编辑区分行显示，展开和收起时保持摘要位置稳定。
+- 从复习资料缩略图进入详情时先显示预览，再载入清晰图片。无法加载时显示占位图标。
+- 展开「识别原文」时将正文带入可读区域，避免开头被收起的标签栏挡住。
+
+## 作息时间
+
+- 当作息已到当天末尾时，停用「增加一节」并显示原因。最后一节最晚在 23:59 结束，与批量排课一样，至少需留出 5 分钟。
+
+## 文字导入
+
+- 对有明确星期、起止时间和教室标记的空格分隔课表，正确区分课程名和教室。粘贴 `Monday 08:00-09:40 Physics Room A101` 时，课名为 Physics，教室为 A101。
 
 ## Build 40 外观与动效
 

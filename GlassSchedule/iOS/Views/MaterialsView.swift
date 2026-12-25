@@ -126,23 +126,7 @@ struct CourseMaterialsView: View {
             } else {
                 LazyVGrid(columns: columns, spacing: 8) {
                     ForEach(materials) { material in
-                        NavigationLink {
-                            MaterialDetailView(material: material)
-                                .motionDestination(material.assetLocalIdentifier, in: motion)
-                        } label: {
-                            AssetThumbnail(localIdentifier: material.assetLocalIdentifier)
-                                .frame(height: 104)
-                                .clipShape(.rect(cornerRadius: 12))
-                                .overlay(alignment: .bottomLeading) {
-                                    Text(L.t("第{0}周", material.week))
-                                        .font(.caption2.bold())
-                                        .padding(.horizontal, 6).padding(.vertical, 3)
-                                        .glassEffect(.regular, in: .capsule)
-                                        .padding(4)
-                                }
-                        }
-                        .buttonStyle(CardPress())
-                        .motionSource(material.assetLocalIdentifier, in: motion, radius: 12)
+                        MaterialTile(material: material, motion: motion)
                     }
                 }
                 .padding()
@@ -153,46 +137,58 @@ struct CourseMaterialsView: View {
     }
 }
 
+private struct MaterialTile: View {
+    let material: StudyMaterial
+    let motion: Namespace.ID
+    @State private var preview: UIImage?
+    @State private var photoSize: CGSize?
+
+    var body: some View {
+        NavigationLink {
+            MaterialDetailView(material: material, preview: preview, photoSize: photoSize)
+                .motionDestination(material.assetLocalIdentifier, in: motion)
+        } label: {
+            AssetThumbnail(localIdentifier: material.assetLocalIdentifier, image: $preview,
+                           onSize: { photoSize = $0 })
+                .frame(height: 104)
+                .clipShape(.rect(cornerRadius: 12))
+                .overlay(alignment: .bottomLeading) {
+                    Text(L.t("第{0}周", material.week))
+                        .font(.caption2.bold())
+                        .padding(.horizontal, 6).padding(.vertical, 3)
+                        .glassEffect(.regular, in: .capsule)
+                        .padding(4)
+                }
+        }
+        .buttonStyle(CardPress())
+        .accessibilityIdentifier("materialTile")
+        .motionSource(material.assetLocalIdentifier, in: motion, radius: 12)
+    }
+}
+
 struct MaterialDetailView: View {
     @Environment(\.accessibilityReduceMotion) private var reduce
     let material: StudyMaterial
+    let preview: UIImage?
+    let photoSize: CGSize?
+    @State private var fullImage: UIImage?
     @State private var transcript: String?
     @State private var reading = false
+    @State private var transcriptExpanded = false
+    private enum Anchor { case transcript }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                AssetThumbnail(localIdentifier: material.assetLocalIdentifier, targetSize: 1_400, contentMode: .fit)
-                    .clipShape(.rect(cornerRadius: 20))
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(material.title).font(.title3.bold())
-                    Text(material.capturedAt, format: .dateTime.year().month().day().hour().minute())
-                        .font(.caption).foregroundStyle(.secondary)
-                    if !material.summary.isEmpty { Text(material.summary).textSelection(.enabled) }
-                    if reading {
-                        ProgressView()
-                    } else if let transcript, !transcript.isEmpty {
-                        DisclosureGroup(L.t("识别原文")) { Text(transcript).textSelection(.enabled) }
-                    } else {
-                        if transcript != nil { Text(L.t("未读到文字，请检查照片权限或清晰度。")).font(.caption) }
-                        Button(L.t("查看识别原文")) { reading=true }
-                    }
-                    if !material.keywords.isEmpty {
-                        LazyVGrid(columns:[GridItem(.adaptive(minimum:120))]) {
-                            ForEach(material.keywords, id: \.self) { keyword in
-                                Text(keyword).font(.caption)
-                                    .padding(.horizontal, 8).padding(.vertical, 4)
-                                    .glassEffect(.regular, in: .capsule)
-                            }
-                        }
-                    }
-                }
-                .animation(reduce ? .easeOut(duration: 0.14) : .smooth(duration: 0.3), value: reading)
-                .padding(16)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .glassEffect(.regular, in: .rect(cornerRadius: 20))
+        ScrollViewReader { scroll in
+            ScrollView {
+                content
             }
-            .padding()
+            .onChange(of: transcriptExpanded) { _, expanded in
+                // The disclosure can start just above the floating tab bar.
+                guard expanded else { return }
+                withAnimation(reduce ? nil : .smooth(duration: 0.34)) {
+                    scroll.scrollTo(Anchor.transcript, anchor: .top)
+                }
+            }
         }
         .background(GlassBackground())
         .task(id:reading) {
@@ -205,30 +201,100 @@ struct MaterialDetailView: View {
         .navigationTitle(L.t("资料详情"))
         .navigationBarTitleDisplayMode(.inline)
     }
+
+    private var content: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            AssetThumbnail(localIdentifier: material.assetLocalIdentifier, image: $fullImage,
+                           preview: preview, targetSize: 1_400, contentMode: .fit, photoSize: photoSize)
+                .clipShape(.rect(cornerRadius: 20))
+            VStack(alignment: .leading, spacing: 8) {
+                Text(material.title).font(.title3.bold())
+                Text(material.capturedAt, format: .dateTime.year().month().day().hour().minute())
+                    .font(.caption).foregroundStyle(.secondary)
+                if !material.summary.isEmpty { Text(material.summary).textSelection(.enabled) }
+                if reading {
+                    ProgressView()
+                } else if let transcript, !transcript.isEmpty {
+                    DisclosureGroup(L.t("识别原文"), isExpanded: $transcriptExpanded) {
+                        Text(transcript).textSelection(.enabled)
+                    }
+                    .id(Anchor.transcript)
+                } else {
+                    if transcript != nil { Text(L.t("未读到文字，请检查照片权限或清晰度。")).font(.caption) }
+                    Button(L.t("查看识别原文")) { reading=true }
+                }
+                if !material.keywords.isEmpty {
+                    LazyVGrid(columns:[GridItem(.adaptive(minimum:120))]) {
+                        ForEach(material.keywords, id: \.self) { keyword in
+                            Text(keyword).font(.caption)
+                                .padding(.horizontal, 8).padding(.vertical, 4)
+                                .glassEffect(.regular, in: .capsule)
+                        }
+                    }
+                }
+            }
+            .animation(reduce ? .easeOut(duration: 0.14) : .smooth(duration: 0.3), value: reading)
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .glassEffect(.regular, in: .rect(cornerRadius: 20))
+        }
+        .padding()
+    }
 }
 
-struct AssetThumbnail: View {
+private struct AssetThumbnail: View {
     let localIdentifier: String
+    @Binding var image: UIImage?
+    var preview: UIImage? = nil
     var targetSize: CGFloat = 300
     var contentMode: ContentMode = .fill
-
-    @State private var image: UIImage?
+    var photoSize: CGSize? = nil
+    var onSize: ((CGSize) -> Void)? = nil
+    @State private var unavailable = false
 
     var body: some View {
         Group {
-            if let image {
-                Image(uiImage: image).resizable().aspectRatio(contentMode: contentMode)
+            if let display = image ?? preview {
+                // Keep the same image geometry during zoom and the high-resolution swap.
+                Image(uiImage: display)
+                    .resizable()
+                    .aspectRatio(photoSize ?? (preview ?? display).size, contentMode: contentMode)
+                    .id(image != nil)
+                    .transition(.opacity)
             } else {
-                Rectangle().fill(.quaternary).overlay { ProgressView() }
+                // A tap can arrive while the grid is still downloading an iCloud photo.
+                if let photoSize {
+                    placeholder.aspectRatio(photoSize, contentMode: .fit)
+                } else {
+                    placeholder
+                }
             }
         }
         .frame(maxWidth: .infinity)
         .clipped()
         .task(id: localIdentifier) {
-            guard let asset = PhotoLibraryService.asset(id: localIdentifier) else { return }
-            let loaded = await PhotoLibraryService.image(for: asset, maxDimension: targetSize)
+            guard image == nil else { return }
+            unavailable = false
+            guard let asset = PhotoLibraryService.asset(id: localIdentifier) else {
+                unavailable = true
+                return
+            }
+            if asset.pixelWidth > 0 && asset.pixelHeight > 0 {
+                onSize?(CGSize(width: asset.pixelWidth, height: asset.pixelHeight))
+            }
+            guard let loaded = await PhotoLibraryService.image(for: asset, maxDimension: targetSize) else {
+                if !Task.isCancelled { unavailable = true }
+                return
+            }
             guard !Task.isCancelled else { return }
-            withAnimation(.easeOut(duration: 0.2)) { image = loaded }
+            withAnimation(.easeOut(duration: 0.18)) { image = loaded }
+        }
+    }
+
+    private var placeholder: some View {
+        Rectangle().fill(.quaternary).overlay {
+            if unavailable { Image(systemName: "photo.badge.exclamationmark") }
+            else { ProgressView() }
         }
     }
 }

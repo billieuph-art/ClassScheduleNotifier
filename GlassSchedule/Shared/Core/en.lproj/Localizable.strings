@@ -146,6 +146,7 @@
 "第 {0} 节 · {1}–{2}" = "Period {0} · {1}–{2}";
 "上课" = "Start";
 "下课" = "End";
+"当天剩余时间不足，请先调整最后一节的下课时间或课间时长。" = "There’s no room for another period today. Move the last period’s end time earlier or shorten the break.";
 "增加一节" = "Add period";
 "删除最后一节" = "Remove last period";
 "恢复默认" = "Reset";

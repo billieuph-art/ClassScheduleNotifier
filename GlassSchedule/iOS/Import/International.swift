@@ -96,14 +96,33 @@ enum International {
     }
     return output
   }
+  // A plain-text row can also use spaces, but only trust a complete weekday,
+  // a clock range and an explicit room label. Keep spaces within the title.
+  private static func spacedRecord(_ text: String) -> [String]? {
+    let fields = text.split(whereSeparator: \.isWhitespace)
+    guard fields.count >= 5,
+          normalized(String(fields[0])).range(of: #"^(?:星期|周)[一二三四五六日天]$"#,
+                                             options: .regularExpression) != nil,
+          fields[1].range(of: #"^[0-9]{1,2}[:：][0-9]{2}[-–—~][0-9]{1,2}[:：][0-9]{2}$"#,
+                          options: .regularExpression) != nil else { return nil }
+    let room = normalized(fields.suffix(2).joined(separator: " "))
+    guard room.range(of: #"^教室:[A-Za-z]{0,3}-?[0-9]{1,5}[A-Za-z]?$"#,
+                     options: .regularExpression) != nil else { return nil }
+    let title = fields.dropFirst(2).dropLast(2).joined(separator: " ")
+    // Avoid consuming another time range or a second labeled field as title text.
+    guard !title.contains(":"), !title.contains("：") else { return nil }
+    return [String(fields[0]), String(fields[1]), title, room]
+  }
+
   // A timetable exported as one record per line, with explicit day and clock range.
   static func records(_ input: String, slots: [PeriodSlot]) -> [CourseDraft]? {
     let lines = input.split(whereSeparator: \.isNewline)
     var rows = [CourseDraft]()
     for line in lines {
-      let parts = line.split(whereSeparator: { "|\t;,".contains($0) }).map {
+      var parts = line.split(whereSeparator: { "|\t;,".contains($0) }).map {
         String($0).trimmingCharacters(in: .whitespaces)
       }
+      if parts.count == 1, let fields = spacedRecord(parts[0]) { parts = fields }
       guard parts.count >= 3, let day = WeekdayName.detect(in: normalized(parts[0])),
         !parts[2].isEmpty
       else { return nil }

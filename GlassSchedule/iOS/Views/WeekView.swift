@@ -11,7 +11,6 @@ struct WeekView: View {
     @State private var week: Int?
     @Namespace private var motion
     @Environment(\.accessibilityReduceMotion) private var reduce
-    @Environment(\.layoutDirection) private var direction
     @State private var editor: Editor?
     @State private var forward = true
 
@@ -40,9 +39,9 @@ struct WeekView: View {
 
     private var pageTurn: AnyTransition {
         guard !reduce else { return .opacity }
-        let dx: CGFloat = forward == (direction == .leftToRight) ? 46 : -46
-        return .asymmetric(insertion: .offset(x: dx).combined(with: .opacity),
-                           removal: .offset(x: -dx).combined(with: .opacity))
+        // A full-width push keeps the two sets of times and titles separate.
+        return .asymmetric(insertion: .move(edge: forward ? .trailing : .leading),
+                           removal: .move(edge: forward ? .leading : .trailing))
     }
 
     @State private var gridWidth: CGFloat = 0
@@ -58,21 +57,20 @@ struct WeekView: View {
         return Array(1...((showWeekend || hasWeekendClass) ? 7 : 5))
     }
 
-    private var timelineStart: Int {
-        min(slots.map(\.startMinutes).min() ?? 8 * 60, courses.map(\.startMinutes).min() ?? 24 * 60)
-    }
-    private var timelineEnd: Int {
-        max(timelineStart + 60, slots.map(\.endMinutes).max() ?? 22 * 60, courses.map(\.endMinutes).max() ?? 0)
-    }
-
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 12) {
                     weekPicker
-                    weekPage
-                        .id(displayedWeek)
-                        .transition(pageTurn)
+                    ZStack(alignment: .top) {
+                        weekPage
+                            .id(displayedWeek)
+                            .transition(pageTurn)
+                    }
+                    .clipped()
+                    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
+                        if width > 0 { gridWidth = width }
+                    }
                 }
                 .padding(.horizontal, 10)
                 .padding(.bottom, 20)
@@ -120,6 +118,7 @@ struct WeekView: View {
                                 .background(.thinMaterial,in:.rect(cornerRadius:14))
                             }
                             .buttonStyle(CardPress())
+                            .accessibilityIdentifier("weekCourse")
                             .motionSource(Source.course(course.id, displayedWeek), in: motion, radius: 14)
                         }
                     }.frame(maxWidth:.infinity,alignment:.leading)
@@ -155,7 +154,12 @@ struct WeekView: View {
     private var grid: some View {
         let width = gridWidth > 0 ? gridWidth : 360
         let metrics = GridMetrics(width: width, dayCount: days.count, sizeClass: horizontalSizeClass)
-        let timelineHeight = CGFloat(max(60, timelineEnd - timelineStart)) * metrics.pointsPerMinute
+        // Compute the time bounds once for all rows and cards in this layout.
+        let periods = slots
+        let startMinute = min(periods.map(\.startMinutes).min() ?? 480, courses.map(\.startMinutes).min() ?? 1440)
+        let endMinute = max(periods.map(\.endMinutes).max() ?? 1320, courses.map(\.endMinutes).max() ?? 0)
+        let timelineHeight = CGFloat(max(60, endMinute - startMinute)) * metrics.pointsPerMinute
+        let columns = days
 
         return ZStack(alignment: .topLeading) {
             HStack(spacing: 0) {
@@ -177,8 +181,8 @@ struct WeekView: View {
                 }
             }
 
-            ForEach(slots) { slot in
-                let top = yOffset(for: slot.startMinutes, ppm: metrics.pointsPerMinute)
+            ForEach(periods) { slot in
+                let top = CGFloat(slot.startMinutes - startMinute) * metrics.pointsPerMinute
                 let height = max(26, CGFloat(max(1, slot.endMinutes - slot.startMinutes)) * metrics.pointsPerMinute)
                 HStack(spacing: 0) {
                     VStack(spacing: 1) {
@@ -201,36 +205,33 @@ struct WeekView: View {
                 .offset(y: headerHeight + top)
             }
 
-            ForEach(courses.filter { $0.snapshot.occurs(inWeek: displayedWeek) && days.contains($0.weekday) }) { course in
-                let column = CGFloat(days.firstIndex(of: course.weekday) ?? 0)
+            ForEach(courses.filter { $0.snapshot.occurs(inWeek: displayedWeek) && columns.contains($0.weekday) }) { course in
+                let column = CGFloat(columns.firstIndex(of: course.weekday) ?? 0)
                 let start = resolvedStart(course)
                 let end = resolvedEnd(course)
-                let top = yOffset(for: start, ppm: metrics.pointsPerMinute)
+                let top = CGFloat(start - startMinute) * metrics.pointsPerMinute
                 let height = max(26, CGFloat(max(1, end - start)) * metrics.pointsPerMinute - 3)
                 Button { edit(course) } label: {
-                    CourseBlock(course: course, compact: metrics.compactHeaders)
+                    // Match the glass surface alone. The editor has its own labels, and
+                    // a narrow column's text should never scale to the width of the phone.
+                    Color.clear
                         .frame(width: max(28, metrics.columnWidth - 4), height: height)
+                        .glassEffect(.regular.tint(Color(hex: course.colorHex).opacity(0.55)).interactive(),
+                                     in: .rect(cornerRadius: 10))
+                        .motionSource(Source.course(course.id, displayedWeek), in: motion, radius: 10)
+                        .overlay {
+                            CourseBlock(course: course, compact: metrics.compactHeaders)
+                        }
                         .contentShape(.rect(cornerRadius: 10))
                 }
                 .buttonStyle(CardPress())
                 .accessibilityIdentifier("weekCourse")
-                .motionSource(Source.course(course.id, displayedWeek), in: motion, radius: 10)
                 .offset(x: metrics.periodColumnWidth + column * metrics.columnWidth + 2,
                         y: headerHeight + top + 1)
             }
         }
         .frame(maxWidth: .infinity, alignment: .topLeading)
         .frame(height: headerHeight + timelineHeight + 8, alignment: .topLeading)
-        .background {
-            GeometryReader { geo in
-                Color.clear.preference(key: WeekGridWidthKey.self, value: geo.size.width)
-            }
-        }
-        .onPreferenceChange(WeekGridWidthKey.self) { gridWidth = $0 }
-    }
-
-    private func yOffset(for minutes: Int, ppm: CGFloat) -> CGFloat {
-        CGFloat(minutes - timelineStart) * ppm
     }
 
     private func resolvedStart(_ course: Course) -> Int {
@@ -255,13 +256,6 @@ struct WeekView: View {
 
     private func isToday(_ day: Int) -> Bool {
         SemesterCalendar.calendar.isDateInToday(date(for: day))
-    }
-}
-
-private struct WeekGridWidthKey: PreferenceKey {
-    static var defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = nextValue()
     }
 }
 
@@ -293,7 +287,7 @@ private struct GridMetrics {
     }
 }
 
-struct CourseBlock: View {
+private struct CourseBlock: View {
     @ScaledMetric(relativeTo:.caption2) private var textScale: CGFloat = 1
     let course: Course
     var compact = false
@@ -301,7 +295,8 @@ struct CourseBlock: View {
     var body: some View {
         VStack(alignment: .leading, spacing: compact ? 1 : 2) {
             Text(course.name)
-                .font(compact ? .caption2.bold() : .caption.bold())
+                .font(compact ? .caption2.bold().width(.condensed) : .caption.bold())
+                .allowsTightening(true)
                 .lineLimit(compact ? 2 : 3)
                 .minimumScaleFactor(0.65)
             if !course.classroom.isEmpty {
@@ -322,7 +317,6 @@ struct CourseBlock: View {
         }
         .padding(compact ? 3 : 5)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .glassEffect(.regular.tint(Color(hex: course.colorHex).opacity(0.55)).interactive(), in: .rect(cornerRadius: 10))
     }
 }
 

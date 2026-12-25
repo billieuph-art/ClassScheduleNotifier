@@ -175,6 +175,11 @@ struct PeriodTableEditor: View {
     @State private var autoCascade = true
     @State private var suppressCascade = false
 
+    private var nextSlot: PeriodSlot? {
+        PeriodTable.nextSlot(after: slots, firstStartMinutes: firstStartMinutes,
+                             durationMinutes: durationMinutes, breakMinutes: breakMinutes)
+    }
+
     var body: some View {
         Form {
             Section {
@@ -206,10 +211,10 @@ struct PeriodTableEditor: View {
             }
             Section {
                 Button(L.t("增加一节")) {
-                    let last = slots.last
-                    let start = (last?.endMinutes ?? firstStartMinutes) + breakMinutes
-                    slots.append(PeriodSlot(index: slots.count + 1, startMinutes: start, endMinutes: start + durationMinutes))
+                    guard let nextSlot else { return }
+                    slots.append(nextSlot)
                 }
+                .disabled(nextSlot == nil)
                 if slots.count > 1 {
                     Button(L.t("删除最后一节"), role: .destructive) { slots.removeLast() }
                 }
@@ -220,6 +225,10 @@ struct PeriodTableEditor: View {
                     durationMinutes = 45
                     breakMinutes = 10
                     suppressCascade = false
+                }
+            } footer: {
+                if nextSlot == nil {
+                    Text(L.t("当天剩余时间不足，请先调整最后一节的下课时间或课间时长。"))
                 }
             }
             Section {

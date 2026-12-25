@@ -13,11 +13,14 @@ struct ImportView: View {
     @State private var photoItem: PhotosPickerItem?
     @State private var pastedText = ""
     @State private var showPaste = false
+    @State private var submittedText: String?
+    @State private var showProgress = false
 
     @State private var isProcessing = false
     @State private var errorMessage: String?
     @State private var outcome: ImportOutcome?
     @State private var drafts: [CourseDraft] = []
+    @State private var expandedDrafts: Set<CourseDraft.ID> = []
     @State private var major = SharedSettings.defaultMajor
     @State private var replaceExisting = false
     @State private var weekScope: ImportWeekScope = .everyWeek
@@ -30,11 +33,12 @@ struct ImportView: View {
         NavigationStack {
             ZStack {
                 if outcome != nil {
-                    previewList.transition(reduce ? .opacity : .move(edge: .trailing).combined(with: .opacity))
+                    previewList.transition(reduce ? .opacity : .move(edge: .trailing))
                 } else {
-                    sourcePicker.transition(reduce ? .opacity : .offset(x: -38).combined(with: .opacity))
+                    sourcePicker.transition(reduce ? .opacity : .move(edge: .leading))
                 }
             }
+            .clipped()
             .animation(reduce ? .easeOut(duration: 0.14) : .smooth(duration: 0.36), value: outcome != nil)
             .background(GlassBackground())
             .navigationTitle(outcome == nil ? L.t("导入课程表") : L.t("确认课程"))
@@ -77,7 +81,12 @@ struct ImportView: View {
             } message: {
                 Text(errorMessage ?? "")
             }
-            .sheet(isPresented: $showPaste) {
+            .sheet(isPresented: $showPaste, onDismiss: {
+                // The button is the return anchor. Keep it in place until the sheet lands.
+                guard let text = submittedText else { return }
+                submittedText = nil
+                run { ExtractedDocument(plainText: text) }
+            }) {
                 pasteSheet.motionDestination("paste", in: motion)
             }
         }
@@ -88,17 +97,6 @@ struct ImportView: View {
     private var sourcePicker: some View {
         ScrollView {
             VStack(spacing: 14) {
-                if isProcessing {
-                    VStack(spacing: 12) {
-                        ProgressView().controlSize(.large)
-                        Text(processingTitle).font(.headline)
-                        Text(L.t("所有识别均在本机完成，课表不会上传")).font(.caption).foregroundStyle(.secondary)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(30)
-                    .glassEffect(.regular, in: .rect(cornerRadius: 24))
-                }
-
                 GlassEffectContainer(spacing: 14) {
                     VStack(spacing: 14) {
                         PhotosPicker(selection: $photoItem, matching: .images, preferredItemEncoding: .current) {
@@ -117,6 +115,17 @@ struct ImportView: View {
                 .buttonStyle(CardPress())
                 .disabled(isProcessing)
 
+                if showProgress {
+                    VStack(spacing: 12) {
+                        ProgressView().controlSize(.large)
+                        Text(processingTitle).font(.headline)
+                        Text(L.t("所有识别均在本机完成，课表不会上传")).font(.caption).foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(30)
+                    .glassEffect(.regular, in: .rect(cornerRadius: 24))
+                }
+
                 versionLabel
                 Label(intelligenceCaption, systemImage: AIScheduleExtractor.isAvailable ? "apple.intelligence" : "text.viewfinder")
                     .font(.footnote)
@@ -124,7 +133,13 @@ struct ImportView: View {
                     .padding(.top, 6)
             }
             .padding()
-            .animation(reduce ? .easeOut(duration: 0.14) : .smooth(duration: 0.32), value: isProcessing)
+            .animation(reduce ? .easeOut(duration: 0.14) : .smooth(duration: 0.32), value: showProgress)
+            .task(id: isProcessing) {
+                guard isProcessing else { return }
+                // Short text imports often finish before a spinner would be visible.
+                do { try await Task.sleep(for: .milliseconds(200)) } catch { return }
+                if isProcessing && !Task.isCancelled { showProgress = true }
+            }
         }
     }
 
@@ -178,9 +193,8 @@ struct ImportView: View {
                     }
                     ToolbarItem(placement: .confirmationAction) {
                         Button(L.t("识别"), role: .confirm) {
+                            submittedText = pastedText
                             showPaste = false
-                            let text = pastedText
-                            run { ExtractedDocument(plainText: text) }
                         }
                         .disabled(pastedText.isEmpty)
                     }
@@ -259,13 +273,22 @@ struct ImportView: View {
                     Section(L.day(day)) {
                         ForEach($drafts) { $draft in
                             if draft.weekday == day {
-                                DraftRow(draft: $draft, needsWeek: needsWeek)
-                                    .swipeActions {
-                                        Button(L.t("删除"), systemImage: "trash", role: .destructive) {
-                                            let id = draft.id
-                                            drafts.removeAll { $0.id == id }
-                                        }
+                                let id = draft.id
+                                DraftRow(draft: $draft, needsWeek: needsWeek, expanded: expandedDrafts.contains(id)) {
+                                    if expandedDrafts.contains(id) { expandedDrafts.remove(id) }
+                                    else { expandedDrafts.insert(id) }
+                                }
+                                .swipeActions {
+                                    Button(L.t("删除"), systemImage: "trash", role: .destructive) {
+                                        expandedDrafts.remove(id)
+                                        drafts.removeAll { $0.id == id }
                                     }
+                                }
+                                // Inserting a separate row keeps the summary still while the fields open.
+                                if expandedDrafts.contains(id) {
+                                    DraftFields(draft: $draft)
+                                        .transition(.opacity)
+                                }
                             }
                         }
                     }
@@ -275,6 +298,7 @@ struct ImportView: View {
             Section {
                 Button(L.t("重新选择"), systemImage: "arrow.counterclockwise") {
                     outcome = nil
+                    expandedDrafts.removeAll()
                     drafts = []
                     photoItem = nil
                 }
@@ -349,7 +373,7 @@ struct ImportView: View {
     private func run(_ extract: @escaping () async throws -> ExtractedDocument) {
         isProcessing = true
         Task {
-            defer { isProcessing = false }
+            defer { showProgress = false; isProcessing = false }
             do {
                 let document = try await extract()
                 let result = await ScheduleImporter.parse(document)
@@ -398,63 +422,72 @@ private struct DraftRow: View {
     @Environment(\.accessibilityReduceMotion) private var reduce
     @Binding var draft: CourseDraft
     let needsWeek: Bool
-    @State private var expanded = false
+    let expanded: Bool
+    let toggle: () -> Void
+
+    var body: some View {
+        HStack {
+            Button {
+                withAnimation(.easeOut(duration: 0.18)) { draft.isIncluded.toggle() }
+            } label: {
+                Image(systemName: draft.isIncluded ? "checkmark.circle.fill" : "circle")
+                    .font(.title3)
+                    .contentTransition(reduce ? .opacity : .symbolEffect(.replace))
+                    .foregroundStyle(draft.isIncluded ? Color.accentColor : .secondary)
+            }
+            .buttonStyle(.plain)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(draft.name).font(.headline)
+                    if draft.needsReview {
+                        Text(draft.reviewBadge)
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.orange)
+                    }
+                }
+                Text("\(draft.periodText) · \(draft.timeText) · \(draft.classroom.isEmpty ? L.t("未设置教室") : draft.classroom)"
+                     + (draft.teacher.isEmpty ? "" : " · \(draft.teacher)"))
+                    .font(.caption).foregroundStyle(.secondary)
+                Text(needsWeek ? L.t("教学周待选") : draft.weeks.isEmpty ? L.t("每周") : draft.weeks.map(String.init).joined(separator:", ")).font(.caption2).foregroundStyle(.tertiary)
+            }
+            Spacer()
+            Button(expanded ? L.t("完成") : L.t("修改")) {
+                withAnimation(reduce ? .easeOut(duration: 0.14) : .smooth(duration: 0.30)) { toggle() }
+            }
+            .buttonStyle(.glass)
+            .controlSize(.small)
+        }
+        .opacity(draft.isIncluded ? 1 : 0.5)
+    }
+}
+
+private struct DraftFields: View {
+    @Binding var draft: CourseDraft
     @State private var weekInput: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Button {
-                    withAnimation(.easeOut(duration: 0.18)) { draft.isIncluded.toggle() }
-                } label: {
-                    Image(systemName: draft.isIncluded ? "checkmark.circle.fill" : "circle")
-                        .font(.title3)
-                        .contentTransition(.symbolEffect(.replace))
-                        .foregroundStyle(draft.isIncluded ? Color.accentColor : .secondary)
-                }
-                .buttonStyle(.plain)
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 6) {
-                        Text(draft.name).font(.headline)
-                        if draft.needsReview {
-                            Text(draft.reviewBadge)
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(.orange)
-                        }
-                    }
-                    Text("\(draft.periodText) · \(draft.timeText) · \(draft.classroom.isEmpty ? L.t("未设置教室") : draft.classroom)"
-                         + (draft.teacher.isEmpty ? "" : " · \(draft.teacher)"))
-                        .font(.caption).foregroundStyle(.secondary)
-                    Text(needsWeek ? L.t("教学周待选") : draft.weeks.isEmpty ? L.t("每周") : draft.weeks.map(String.init).joined(separator:", ")).font(.caption2).foregroundStyle(.tertiary)
-                }
-                Spacer()
-                Button(expanded ? L.t("完成") : L.t("修改")) { withAnimation(reduce ? .easeOut(duration: 0.14) : .snappy(duration: 0.33)) { expanded.toggle() } }
-                    .buttonStyle(.glass)
-                    .controlSize(.small)
+            TextField(L.t("课程名称"), text: $draft.name)
+            TextField(L.t("教室"), text: $draft.classroom)
+            TextField(L.t("教师"), text: $draft.teacher)
+            Picker(L.t("星期"), selection: $draft.weekday) {
+                ForEach(1...7, id: \.self) { Text(L.day($0)).tag($0) }
             }
-            if expanded {
-                TextField(L.t("课程名称"), text: $draft.name)
-                TextField(L.t("教室"), text: $draft.classroom)
-                TextField(L.t("教师"), text: $draft.teacher)
-                Picker(L.t("星期"), selection: $draft.weekday) {
-                    ForEach(1...7, id: \.self) { Text(L.day($0)).tag($0) }
-                }
-                let lastPeriod = max(SharedSettings.periodSlots.last?.index ?? 1, draft.startPeriod, draft.endPeriod)
-                Stepper(L.t("开始：第{0}节", max(draft.startPeriod, 1)), value: Binding(
-                    get: { max(draft.startPeriod, 1) },
-                    set: { draft.startPeriod = $0; recomputeTimes() }
-                ), in: 1...lastPeriod)
-                Stepper(L.t("结束：第{0}节", max(draft.endPeriod, draft.startPeriod, 1)), value: Binding(
-                    get: { max(draft.endPeriod, draft.startPeriod, 1) },
-                    set: { draft.endPeriod = $0; recomputeTimes() }
-                ), in: max(draft.startPeriod, 1)...lastPeriod)
-                TextField(L.t("周次（如 13 或 1,3,5，留空为每周）"), text: Binding(
-                    get: { weekInput ?? draft.weeks.map(String.init).joined(separator: ",") },
-                    set: { weekInput = $0; draft.weeks = WeeksParser.parse($0) }
-                ))
-                .onChange(of: draft.weeks) { _, weeks in
-                    if let weekInput, WeeksParser.parse(weekInput) != weeks { self.weekInput = nil }
-                }
+            let lastPeriod = max(SharedSettings.periodSlots.last?.index ?? 1, draft.startPeriod, draft.endPeriod)
+            Stepper(L.t("开始：第{0}节", max(draft.startPeriod, 1)), value: Binding(
+                get: { max(draft.startPeriod, 1) },
+                set: { draft.startPeriod = $0; recomputeTimes() }
+            ), in: 1...lastPeriod)
+            Stepper(L.t("结束：第{0}节", max(draft.endPeriod, draft.startPeriod, 1)), value: Binding(
+                get: { max(draft.endPeriod, draft.startPeriod, 1) },
+                set: { draft.endPeriod = $0; recomputeTimes() }
+            ), in: max(draft.startPeriod, 1)...lastPeriod)
+            TextField(L.t("周次（如 13 或 1,3,5，留空为每周）"), text: Binding(
+                get: { weekInput ?? draft.weeks.map(String.init).joined(separator: ",") },
+                set: { weekInput = $0; draft.weeks = WeeksParser.parse($0) }
+            ))
+            .onChange(of: draft.weeks) { _, weeks in
+                if let weekInput, WeeksParser.parse(weekInput) != weeks { self.weekInput = nil }
             }
         }
         .opacity(draft.isIncluded ? 1 : 0.5)

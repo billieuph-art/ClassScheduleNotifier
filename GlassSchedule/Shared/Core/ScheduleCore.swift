@@ -21,6 +21,23 @@ enum PeriodTable {
                    endMinutes: TimeFormat.minutes(from: pair.1) ?? 0)
     }
 
+    /// Match the bulk scheduler's end-of-day limit. Keep a shorter final period
+    /// only when at least five minutes remain on the same calendar day.
+    static func nextSlot(after slots: [PeriodSlot], firstStartMinutes: Int,
+                         durationMinutes: Int, breakMinutes: Int) -> PeriodSlot? {
+        let latestEnd = 24 * 60 - 1
+        let start: Int
+        if let last = slots.last {
+            guard (0...latestEnd).contains(last.endMinutes) else { return nil }
+            start = last.endMinutes + max(0, min(breakMinutes, 120))
+        } else {
+            start = firstStartMinutes
+        }
+        guard start >= 0, start <= latestEnd - 5 else { return nil }
+        let end = min(latestEnd, start + max(5, min(durationMinutes, 180)))
+        return PeriodSlot(index: slots.count + 1, startMinutes: start, endMinutes: end)
+    }
+
     static func slot(_ period: Int, in slots: [PeriodSlot]) -> PeriodSlot? {
         slots.first { $0.index == period }
     }

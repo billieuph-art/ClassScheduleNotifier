@@ -38,6 +38,11 @@ jobs:
           swift GlassSchedule/Tests/run_sparse_grid_fusion_tests.swift
           bash GlassSchedule/Tests/run_live_ocr_candidate_tests.sh
 
+      - name: Verify daily class period boundaries
+        run: |
+          swiftc -D IMAGE_TEST Shared/Core/Language.swift Shared/Core/ScheduleCore.swift Tests/PeriodEndTests.swift -o "$RUNNER_TEMP/period-end-tests"
+          "$RUNNER_TEMP/period-end-tests"
+
       - name: Verify real weekly card screenshot and forced OCR misses
         run: bash Tests/run_snapshot_tests.sh
 
@@ -72,8 +77,14 @@ jobs:
       - name: Package sideload IPAs (full + lite)
         run: |
           set -euo pipefail
-          SRC=build/Build/Products/Release-iphoneos/GlassSchedule.app
+          OUT_DIR="$PWD"
+          SRC="$OUT_DIR/build/Build/Products/Release-iphoneos/GlassSchedule.app"
           test -d "$SRC"
+
+          # Synced folders can attach Finder metadata that invalidates code signing.
+          STAGING=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/classio-ipa.XXXXXXXX")
+          trap 'rm -rf "$STAGING"' EXIT
+          cd "$STAGING"
 
           package_one() {
             local label="$1"   # full | lite
@@ -82,7 +93,7 @@ jobs:
 
             rm -rf "_pkg_$label" "Payload" "$out_ipa"
             mkdir -p "_pkg_$label"
-            ditto "$SRC" "_pkg_$label/GlassSchedule.app"
+            ditto --norsrc "$SRC" "_pkg_$label/GlassSchedule.app"
             local APP="_pkg_$label/GlassSchedule.app"
 
             rm -rf "$APP/Watch"
@@ -97,7 +108,7 @@ jobs:
             fi
 
             # Set executable permissions before signing; never mutate app bundle after sealing.
-            test "$(plutil -extract CFBundleVersion raw "$APP/Info.plist")" = "40"
+            test "$(plutil -extract CFBundleVersion raw "$APP/Info.plist")" = "41"
             test "$(plutil -extract CFBundleShortVersionString raw "$APP/Info.plist")" = "2.0"
             chmod +x "$APP/GlassSchedule"
             if [ -d "$APP/PlugIns" ]; then
@@ -117,7 +128,7 @@ jobs:
 
             # Canonical IPA layout: Payload/GlassSchedule.app at archive root.
             mkdir -p Payload
-            ditto "$APP" Payload/GlassSchedule.app
+            ditto --norsrc "$APP" Payload/GlassSchedule.app
             ICON_SIZE=$(stat -f%z "Payload/GlassSchedule.app/AppIcon60x60@2x.png")
             CAR_SIZE=$(stat -f%z "Payload/GlassSchedule.app/Assets.car")
             echo "AppIcon60x60@2x.png=$ICON_SIZE Assets.car=$CAR_SIZE"
@@ -149,6 +160,7 @@ jobs:
 
           package_one full GlassSchedule-sideload.ipa yes
           package_one lite GlassSchedule-sideload-lite.ipa no
+          mv GlassSchedule-sideload.ipa GlassSchedule-sideload-lite.ipa "$OUT_DIR/"
 
       - name: Validate IPAs before publish
         run: |
@@ -179,18 +191,19 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          gh release create classio-2.0-40 \
+          gh release create classio-2.0-41 \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest \
-            --title 'Classio 2.0 (Build 40)' \
+            --title 'Classio 2.0 (Build 41)' \
             GlassSchedule/GlassSchedule-sideload.ipa \
             GlassSchedule/GlassSchedule-sideload-lite.ipa \
             --notes-file - <<'NOTES'
-          ## Build 40 外观与动效
+          ## Build 41 更新
 
-          - 点击课表右上角的加号，添加页从加号展开至全屏。点击课程卡片打开编辑页，关闭时收回到对应位置。
-          - 切换周次时，课表按翻页方向滑动。优化了今天、明天、课表导入、复习资料和设置页面的过渡。开启系统“减弱动态效果”后，动画会简化。
-          - 在“设置 → 背景配色”中选择六种预设或自选颜色。背景随系统切换明暗，保留原有课程颜色。
-          - 浅色和深色图标统一使用日历与时钟图案。要让图标跟随系统，请长按主屏幕空白处，选择“编辑 → 自定义 → 深色 → 自动”。
+          - **周课表** 切换周次时，课程和时间在课表区域内一起滑动，减少重影。点开窄列中的课程时，课名和教室保持原位，关闭时卡片回到原处。
+          - **课表导入** 粘贴后先收起输入窗口，再开始识别。短任务不再闪现进度提示，展开或收起编辑区时课程摘要保持在原位。
+          - **复习资料** 打开图片时先显示预览，再加载清晰原图。展开「识别原文」时，正文开头会自动滚动到可读位置。
+          - **文字识别** 修复英文课表中教室标记被并入课程名的问题。例如粘贴 `Monday 08:00-09:40 Physics Room A101`，课程为 Physics，教室为 A101。
+          - **作息设置** 当天剩余时间不足 5 分钟时，停用「增加一节」并提示原因，避免结束时间超出 23:59。
 
           ## iPhone 侧载
           适用于 iOS 26 或更高版本。两个包均需自行重签，任选一个即可。覆盖安装前建议备份课表。

@@ -146,6 +146,7 @@
 "第 {0} 节 · {1}–{2}" = "Bloque {0} · {1}–{2}";
 "上课" = "Inicio";
 "下课" = "Fin";
+"当天剩余时间不足，请先调整最后一节的下课时间或课间时长。" = "No queda tiempo para otra clase. Adelanta el final de la última clase o acorta el descanso.";
 "增加一节" = "Añadir bloque";
 "删除最后一节" = "Quitar último bloque";
 "恢复默认" = "Restablecer";

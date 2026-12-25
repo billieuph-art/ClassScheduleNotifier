@@ -146,6 +146,7 @@
 "第 {0} 节 · {1}–{2}" = "Période {0} · {1}–{2}";
 "上课" = "Début";
 "下课" = "Fin";
+"当天剩余时间不足，请先调整最后一节的下课时间或课间时长。" = "Il ne reste plus assez de temps pour un cours. Avancez la fin du dernier cours ou réduisez la pause.";
 "增加一节" = "Ajouter une période";
 "删除最后一节" = "Retirer la dernière période";
 "恢复默认" = "Réinitialiser";

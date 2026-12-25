@@ -146,6 +146,7 @@
 "第 {0} 节 · {1}–{2}" = "{0}. saat · {1}–{2}";
 "上课" = "Başla";
 "下课" = "Bitiş";
+"当天剩余时间不足，请先调整最后一节的下课时间或课间时长。" = "Yeni bir ders için gün içinde yeterli süre kalmadı. Son dersin bitiş saatini öne alın veya teneffüsü kısaltın.";
 "增加一节" = "Saat ekle";
 "删除最后一节" = "Son saati sil";
 "恢复默认" = "Sıfırla";

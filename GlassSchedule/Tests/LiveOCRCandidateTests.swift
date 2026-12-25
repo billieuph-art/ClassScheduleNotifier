@@ -16,6 +16,31 @@ enum LiveOCRCandidateTests {
             print(condition ? "PASS \(message)" : "FAIL \(message)")
             if !condition { failures += 1 }
         }
+        let pastedRows = [
+            ("Monday 08:00-09:40 Physics Room A101", 1, "Physics", "A101"),
+            ("星期二 08:00-09:40 工程 制图 教室 B203", 2, "工程制图", "B203"),
+            ("週三 08:00–09:40 基礎物理 課室 C204", 3, "基礎物理", "C204"),
+            ("木曜日 08:00-09:40 英語 Reading 教室 305", 4, "英語 Reading", "305"),
+            ("금요일 08:00-09:40 컴퓨터 과학 강의실 101", 5, "컴퓨터 과학", "101"),
+            ("Samedi 08:00-09:40 Histoire de l’art Salle B-202", 6, "Histoire de l’art", "B-202"),
+            ("Domingo 08:00-09:40 Física aplicada Aula A105", 7, "Física aplicada", "A105"),
+            ("Pazartesi 08:00-09:40 Bilgisayar Bilimi Derslik B302", 1, "Bilgisayar Bilimi", "B302")
+        ]
+        let pasted = await ScheduleImporter.parse(ExtractedDocument(plainText: pastedRows.map { $0.0 }.joined(separator: "\n")))
+        check(pasted.drafts.count == pastedRows.count, "pasted weekday, time, title and room")
+        for (text, weekday, name, room) in pastedRows {
+            check(pasted.drafts.contains { $0.name == name && $0.weekday == weekday && $0.classroom == room
+                && $0.startMinutes == 480 && $0.endMinutes == 580 }, "pasted fields: " + text)
+        }
+        let physics = await ScheduleImporter.parse(ExtractedDocument(plainText: pastedRows[0].0))
+        check(physics.previewDrafts.count == 1 && physics.previewDrafts.first?.name == "Physics"
+                && physics.previewDrafts.first?.classroom == "A101", "single pasted row in preview")
+        for line in ["Monday 08:00-09:40 Physics A101", "Monday 09:40-08:00 Physics Room A101",
+                     "Monday 08:00-09:40 Room A101", "NotMonday 08:00-09:40 Physics Room A101",
+                     "Monday 08:00-09:40 Physics Teacher: Smith Room A101",
+                     "Monday 08:00-09:40 Physics Room A101 10:00-11:00 Art Room B202"] {
+            check(International.records(line, slots: SharedSettings.periodSlots) == nil, "ambiguous or invalid row: " + line)
+        }
         check(!OCRCleanup.looksLikeMergedCourses("法语会话(二) French Conversation (二)"),
               "bilingual title repeating the same level")
         check(OCRCleanup.looksLikeMergedCourses("法语会话(二) French Conversation (三)"),
