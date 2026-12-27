@@ -43,7 +43,7 @@
 "从网页或聊天里复制的课表文字" = "Desde una web o un chat";
 "正在识别课程表…" = "Leyendo horario…";
 "正在用本地规则识别课程表…" = "Analizando en el dispositivo…";
-"可用 Apple 智能辅助；超星网格也会优先用本地规则。" = "Apple Intelligence puede ayudar con el análisis local.";
+"可用 Apple 智能辅助" = "Apple Intelligence puede ayudar con el análisis local.";
 "此机型无 Apple 智能，将使用本机 Vision OCR + 本地规则识别（可正常导入截图）。" = "Vision y reglas locales sin Apple Intelligence.";
 "粘贴课表文字" = "Pegar horario";
 "识别" = "Analizar";
@@ -283,3 +283,15 @@
 "月岩" = "Piedra lunar";
 "自选颜色" = "Color personalizado";
 "背景会跟随系统切换浅色和深色，课程颜色保持不变。" = "El fondo se adapta al modo claro u oscuro del sistema. Los colores de las clases se mantienen.";
+"添加成功" = "Se ha añadido";
+"按时间轴估算" = "Horario estimado";
+"请填写 1 到 30 之间的周次，例如 1-8 或 1,3,5。" = "Indica semanas del 1 al 30, por ejemplo 1-8 o 1,3,5.";
+"请检查周次" = "Revisa las semanas";
+"逐门设置" = "Por asignatura";
+"每门课按各自的周次保存。" = "Cada asignatura conserva sus semanas.";
+"导入「{0}」" = "Importar «{0}»";
+"减少一节" = "Quitar un período";
+"下课时间须晚于上课时间。" = "La hora de fin debe ser posterior a la de inicio.";
+"保存失败" = "No se pudo guardar";
+"勾选缺少教室和教师的课程（{0}）" = "Seleccionar clases sin aula ni docente ({0})";
+"取消勾选缺少教室和教师的课程（{0}）" = "Deseleccionar clases sin aula ni docente ({0})";

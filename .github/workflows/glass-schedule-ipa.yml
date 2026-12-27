@@ -13,6 +13,10 @@ permissions:
 
 jobs:
   build-ipa:
+    outputs:
+      version: ${{ steps.release.outputs.version }}
+      build: ${{ steps.release.outputs.build }}
+      tag: ${{ steps.release.outputs.tag }}
     runs-on: macos-26
     timeout-minutes: 40
     defaults:
@@ -20,6 +24,17 @@ jobs:
         working-directory: GlassSchedule
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Read and verify Classio release version
+        id: release
+        run: |
+          if [[ "$GITHUB_REF" == "refs/heads/release/classio-2.0" ]]; then
+            python3 Scripts/release_version.py --check >> "$GITHUB_OUTPUT"
+          else
+            python3 Scripts/release_version.py >> "$GITHUB_OUTPUT"
+          fi
 
       - uses: maxim-lobanov/setup-xcode@v1
         with:
@@ -42,6 +57,7 @@ jobs:
         run: |
           swiftc -D IMAGE_TEST Shared/Core/Language.swift Shared/Core/ScheduleCore.swift Tests/PeriodEndTests.swift -o "$RUNNER_TEMP/period-end-tests"
           "$RUNNER_TEMP/period-end-tests"
+          TZ=America/Los_Angeles "$RUNNER_TEMP/period-end-tests"
 
       - name: Verify real weekly card screenshot and forced OCR misses
         run: bash Tests/run_snapshot_tests.sh
@@ -75,6 +91,9 @@ jobs:
           grep -E "warning:" build.log | sort -u | head -40 || true
 
       - name: Package sideload IPAs (full + lite)
+        env:
+          MARKETING_VERSION: ${{ steps.release.outputs.version }}
+          BUILD_NUMBER: ${{ steps.release.outputs.build }}
         run: |
           set -euo pipefail
           OUT_DIR="$PWD"
@@ -108,8 +127,8 @@ jobs:
             fi
 
             # Set executable permissions before signing; never mutate app bundle after sealing.
-            test "$(plutil -extract CFBundleVersion raw "$APP/Info.plist")" = "41"
-            test "$(plutil -extract CFBundleShortVersionString raw "$APP/Info.plist")" = "2.0"
+            test "$(plutil -extract CFBundleVersion raw "$APP/Info.plist")" = "$BUILD_NUMBER"
+            test "$(plutil -extract CFBundleShortVersionString raw "$APP/Info.plist")" = "$MARKETING_VERSION"
             chmod +x "$APP/GlassSchedule"
             if [ -d "$APP/PlugIns" ]; then
               find "$APP/PlugIns" -type f -name 'GlassScheduleWidgets' -exec chmod +x {} +
@@ -119,6 +138,8 @@ jobs:
             if [ -d "$APP/PlugIns" ]; then
               for appex in "$APP"/PlugIns/*.appex; do
                 [ -d "$appex" ] || continue
+                test "$(plutil -extract CFBundleVersion raw "$appex/Info.plist")" = "$BUILD_NUMBER"
+                test "$(plutil -extract CFBundleShortVersionString raw "$appex/Info.plist")" = "$MARKETING_VERSION"
                 codesign --force --sign - --timestamp=none --generate-entitlement-der "$appex"
               done
             fi
@@ -186,24 +207,36 @@ jobs:
         with:
           name: GlassSchedule-sideload-ipas
           path: GlassSchedule
-      - name: Publish Classio 2.0
+      - name: Publish stable Classio release
         env:
+          TAG: ${{ needs.build-ipa.outputs.tag }}
+          MARKETING_VERSION: ${{ needs.build-ipa.outputs.version }}
+          BUILD_NUMBER: ${{ needs.build-ipa.outputs.build }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          gh release create classio-2.0-41 \
+          gh release create "$TAG" \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest \
-            --title 'Classio 2.0 (Build 41)' \
+            --title "Classio $MARKETING_VERSION (Build $BUILD_NUMBER)" \
             GlassSchedule/GlassSchedule-sideload.ipa \
             GlassSchedule/GlassSchedule-sideload-lite.ipa \
             --notes-file - <<'NOTES'
-          ## Build 41 更新
+          ## 本版更新
 
-          - **周课表** 切换周次时，课程和时间在课表区域内一起滑动，减少重影。点开窄列中的课程时，课名和教室保持原位，关闭时卡片回到原处。
-          - **课表导入** 粘贴后先收起输入窗口，再开始识别。短任务不再闪现进度提示，展开或收起编辑区时课程摘要保持在原位。
+          - **周次与时间** 按星期、节次和课格分别读取单双周、原始周范围与指定周次。优先使用课表印出的起止时间。只有时间轴的课表会标明估算时间，可在确认时修改。
+          - **课程编辑** 可独立切换单周和双周，也可直接填写周次。增大开始和结束节次的触控区域与间距。
+          - **添加反馈** 保存成功后，勾选动画配合两次短触感，延长「添加成功」的停留时间。调整时间滚轮、增减节次、切换周次和操作设置时也有轻触感。首页导入按钮在静止和返回时保持圆角。
+          - **周课表** 点开课程时，编辑页从卡片的四个圆角展开。取消、保存、从顶部下拉或从左边缘滑动都能收回。切换周次时，课程和时间在课表区域内一起滑动。
+          - **课表导入** 粘贴后先收起输入窗口，再开始识别。短任务不再闪现进度提示，展开或收起编辑区时课程摘要保持在原位。可批量勾选原图未注明教室和教师的课程，保存前仍需确认。
           - **复习资料** 打开图片时先显示预览，再加载清晰原图。展开「识别原文」时，正文开头会自动滚动到可读位置。
           - **文字识别** 修复英文课表中教室标记被并入课程名的问题。例如粘贴 `Monday 08:00-09:40 Physics Room A101`，课程为 Physics，教室为 A101。
-          - **作息设置** 当天剩余时间不足 5 分钟时，停用「增加一节」并提示原因，避免结束时间超出 23:59。
+          - **导入与合并** 支持多种语言的周次区间、分段单双周和日历中的单次取消与调课。用空格或逗号分隔的周次会分别保留，例如 `Weeks 1 3` 表示第 1、3 周。合并相同课程的节次表和钟点表时保留原时间和资料。
+          - **提醒** 修复快速改课或清空课表后可能残留旧提醒的问题。已改课程的实时活动会同步更新。校正夏令时切换日的上课时间和跨午夜提醒。
+          - **资料归类** 按专业区分同名课的复习资料。容差重叠时优先归入正在上的课程。修复宽幅照片遮住相邻缩略图、点开错误资料的问题。
+          - **语言与排版** 切换语言后，归类提示、默认专业和支持的课程显示名一起更新，保留原始课程和资料关联。长标题可换行，修复「隐私政策」等设置项首字被裁切的问题。
+          - **学期日期** 设置页与照片归类使用课表中第 1 周的周一，避免漏掉学期首日的课程资料。
+          - **权限提示** 浏览已保存的文字摘要时不再请求相册权限。未允许通知时，各语言的测试通知弹窗均提供设置入口。
+          - **作息设置** 恢复默认作息时保留午休和晚间间隔。当天剩余时间不足 5 分钟时，停用「增加一节」并提示原因，避免结束时间超出 23:59。
 
           ## iPhone 侧载
           适用于 iOS 26 或更高版本。两个包均需自行重签，任选一个即可。覆盖安装前建议备份课表。

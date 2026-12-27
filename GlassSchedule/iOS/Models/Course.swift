@@ -14,6 +14,23 @@ final class Course {
     var startMinutes: Int
     var endMinutes: Int
     var weeks: [Int]
+    // Optional so a pre-2.1 data store migrates without inventing bounds for
+    // an existing list of dates. Occurrences always use the exact weeks above.
+    var firstPrintedWeek: Int?
+    var lastPrintedWeek: Int?
+
+    var weekRange: ClosedRange<Int>? {
+        get {
+            guard let lower = firstPrintedWeek, let upper = lastPrintedWeek,
+                  lower >= 1, lower <= upper, upper <= 30 else { return nil }
+            return lower...upper
+        }
+        set {
+            firstPrintedWeek = newValue?.lowerBound
+            lastPrintedWeek = newValue?.upperBound
+        }
+    }
+
     var colorHex: String
     var notes: String
     var createdAt: Date
@@ -48,6 +65,10 @@ final class Course {
 
     var majorFolderName: String {
         major.trimmingCharacters(in: .whitespaces).isEmpty ? "未分类专业" : major
+    }
+
+    func belongsToFolder(named courseName: String, major: String) -> Bool {
+        name == courseName && majorFolderName == major
     }
 }
 

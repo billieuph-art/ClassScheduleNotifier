@@ -274,11 +274,16 @@ struct NextClassProvider: TimelineProvider {
         guard let payload = SharedSettings.payload else { return [NextClassEntry(date: now, occurrence: nil, remainingToday: 0)] }
         let upcoming = ScheduleQuery.occurrences(of: payload.courses, from: now, to: now.addingTimeInterval(2 * 86_400),
                                                  semesterStart: payload.semesterStart)
-        var dates = [now] + upcoming.flatMap { [$0.start, $0.end] }.filter { $0 > now }
-        dates = Array(dates.prefix(20))
-        return dates.map { date in
+        // Count changes at midnight even when the next lesson starts much later.
+        // Keep the hourly refresh for an empty schedule and sort overlapping periods.
+        let midnight = SemesterCalendar.nextDay(after: now)
+        let boundaries = [midnight, SemesterCalendar.nextDay(after: midnight)].filter { day in
+            upcoming.contains { $0.start >= day }
+        }
+        let dates = Set([now] + boundaries + upcoming.flatMap { [$0.start, $0.end] }.filter { $0 > now })
+        return dates.sorted().prefix(20).map { date in
             let next = upcoming.first { $0.end > date }
-            let endOfDay = SemesterCalendar.calendar.startOfDay(for: date).addingTimeInterval(86_400)
+            let endOfDay = SemesterCalendar.nextDay(after: date)
             let remaining = upcoming.filter { $0.end > date && $0.start < endOfDay }.count
             return NextClassEntry(date: date, occurrence: next, remainingToday: remaining)
         }

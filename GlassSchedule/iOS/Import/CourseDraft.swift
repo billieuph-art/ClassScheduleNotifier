@@ -12,9 +12,13 @@ struct CourseDraft: Identifiable, Hashable {
     var startMinutes: Int = 0
     var endMinutes: Int = 0
     var weeks: [Int] = []
+    var weekRange: ClosedRange<Int>? = nil
+    var estimatedTime = false
+    var invalidWeekInput: String? = nil
     var isIncluded = true
 
     var periodText: String {
+        if estimatedTime { return L.t("按时间轴估算") }
         guard startPeriod > 0 else { return hasClockTime ? L.t("按截图时间") : L.t("节次未知") }
         return startPeriod == endPeriod ? L.t("第{0}节", startPeriod) : L.t("第{0}-{1}节", startPeriod, endPeriod)
     }
@@ -24,18 +28,7 @@ struct CourseDraft: Identifiable, Hashable {
         return "\(TimeFormat.string(startMinutes))–\(TimeFormat.string(endMinutes))"
     }
 
-    /// 周次类型：空=每周；全奇数=单周；全偶数=双周；否则自定义区间。
-    var weekKind: String {
-        if weeks.isEmpty { return L.t("每周") }
-        let odd = weeks.allSatisfy { $0 % 2 == 1 }
-        let even = weeks.allSatisfy { $0 % 2 == 0 }
-        if odd { return L.t("单周") }
-        if even { return L.t("双周") }
-        return L.t("自定义")
-    }
-
-    var weekStart: Int? { weeks.min() }
-    var weekEnd: Int? { weeks.max() }
+    var weeksText: String { WeeksParser.display(weeks, range: weekRange) }
 
     /// - Parameter preferPeriods: 网格课表以节次为准重算时间；列表/ICS 以时间反推节次。
     mutating func complete(with slots: [PeriodSlot], preferPeriods: Bool = true) {
@@ -93,13 +86,13 @@ struct CourseDraft: Identifiable, Hashable {
     }
 
     /// A valid clock range can be saved without invented period numbers.
-    var canCommit: Bool { isValid && hasClockTime }
+    var canCommit: Bool { isValid && hasClockTime && invalidWeekInput == nil }
 
     /// 确认页提示：课名可疑、缺教室/教师、或缺节次时间。
     var needsReview: Bool {
         if OCRCleanup.looksLikeMergedCourses(name) || OCRCleanup.isBogusCourseName(name) { return true }
         if classroom.isEmpty && teacher.isEmpty { return true }
-        if !hasClockTime { return true }
+        if !hasClockTime || invalidWeekInput != nil { return true }
         return false
     }
 

@@ -25,12 +25,19 @@ enum International {
   }()
   static func normalized(_ value: String) -> String {
     let t = value.trimmingCharacters(in: .whitespacesAndNewlines)
-    let label = fold(t).replacingOccurrences(
+    let folded = fold(t)
+    let label = folded.replacingOccurrences(
       of: #"\.?(?:\s+\d{1,2}[/.-]\d{1,2})?$"#, with: "", options: .regularExpression)
     if let n = lookup[label] { return "周" + String(Array("一二三四五六日")[n - 1]) }
     // Only weekday headers can have a trailing calendar date.
     // Keep the range on metadata such as "Semaines 1-8".
-    let clean = fold(t).replacingOccurrences(of: " ", with: "")
+    // Preserve list separators before joining a multi-word label. Removing
+    // all spaces first would turn "Weeks 1 3" into a single week 13.
+    let spaced = folded.contains(where: \.isNumber) && folded.contains(where: \.isWhitespace)
+      ? folded.replacingOccurrences(of: #"([0-9](?:[周週]|주차?)?)\s+(?=[第제]?[0-9])"#,
+                                    with: "$1,", options: .regularExpression)
+      : folded
+    let clean = spaced.filter { !$0.isWhitespace }
     if [
       "oddweeks", "oddweek", "semainesimpaires", "semanasimpares", "tekhaftalar", "奇数週", "홀수주",
       "單週", "單周",
@@ -68,6 +75,7 @@ enum International {
     {
       return clean.filter { $0.isNumber || "-–".contains($0) } + "周"
     }
+    if let weeks = weekField(clean) { return weeks }
     for (key, pattern) in [
       (
         "教师:",
@@ -83,6 +91,89 @@ enum International {
       }
     }
     return t
+  }
+
+  /// Only translate complete week fields, never bare room numbers or words inside a title.
+  private static func weekField(_ text: String) -> String? {
+    guard text.contains(where: \.isNumber), text.contains(where: \.isLetter),
+          text.count <= 160 else { return nil }
+    var value = text
+    if value.contains("hafta") {
+      // Turkish ordinal dots belong to the endpoints, not to a decimal.
+      value = value.replacingOccurrences(of: #"(?<=\d)\.(?=[–—~\-]|hafta)"#,
+                                         with: "", options: .regularExpression)
+    }
+    let tokens = [
+      (#"weeks?|semaines?|semanas?|haftalar|hafta|주차|주|周次"#, "周"),
+      (#"제(?=[0-9])"#, "第"),
+      (#"odd|impaires?|impares?|tek|奇数|홀수"#, "单"),
+      (#"even|paires?|pares?|cift|偶数|짝수"#, "双")
+    ]
+    for (pattern, replacement) in tokens {
+      value = value.replacingOccurrences(of: pattern, with: replacement, options: .regularExpression)
+    }
+    value = WeeksParser.normalized(value)
+    guard value.contains("周") else { return nil }
+    // Only a complete, labelled week field may use words as range separators.
+    value = value.replacingOccurrences(of: #"(?<=\d)(?:to|au?)(?=\d)"#, with: "-", options: .regularExpression)
+    value = value.replacingOccurrences(of: #"^(?:([单双])周|周([单双])?):?([0-9][0-9,、-]*)$"#,
+                                       with: "$3周$1$2", options: .regularExpression)
+      .replacingOccurrences(of: #"^周:?(?=\d)"#, with: "", options: .regularExpression)
+    guard value.range(of: #"^第?[0-9][0-9,、;()每周单双第-]*$"#, options: .regularExpression) != nil
+    else { return nil }
+    if value.contains("周") { return value }
+    if let tag = value.firstIndex(where: { "每单双(".contains($0) }) { value.insert("周", at: tag) }
+    else { value += "周" }
+    return value
+  }
+
+  // Use one column separator per row. Commas inside a tabular week field,
+  // a quoted CSV cell or a quoted course name belong to that cell.
+  private static func columns(_ line: Substring) -> [String]? {
+    let separator = line.first { "\t|;,".contains($0) }
+    guard let separator else { return [String(line).trimmingCharacters(in: .whitespaces)] }
+    var fields: [String] = []
+    var field = ""
+    var quoted = false
+    var index = line.startIndex
+    while index < line.endIndex {
+      let ch = line[index]
+      index = line.index(after: index)
+      if ch == "\"" && (quoted || field.trimmingCharacters(in: .whitespaces).isEmpty) {
+        if quoted && index < line.endIndex && line[index] == "\"" {
+          field.append(ch)
+          index = line.index(after: index)
+        } else {
+          quoted.toggle()
+        }
+      } else if ch == separator && !quoted {
+        fields.append(field.trimmingCharacters(in: .whitespaces))
+        field = ""
+      } else {
+        field.append(ch)
+      }
+    }
+    guard !quoted else { return nil }
+    fields.append(field.trimmingCharacters(in: .whitespaces))
+    // Some exports omit CSV quotes around the last, explicitly labelled
+    // week list. Never consume a preceding room, course or teacher column.
+    if separator == ",", fields.count >= 5 {
+      var start = fields.count
+      for i in (3..<fields.count).reversed() {
+        let part = fold(fields[i]).filter { !$0.isWhitespace }
+        guard part.range(of: #"^(?:weeks?|semaines?|semanas?|haftalar|第)?[0-9]{1,2}(?:[-–][0-9]{1,2})?(?:[周週]|주차)?$"#,
+                         options: .regularExpression) != nil else { break }
+        start = i
+        if part.first?.isLetter == true { break }
+      }
+      if start < fields.count - 1 {
+        let list = fields[start...].joined(separator: ",")
+        if list.contains(where: \.isLetter), normalized(list).contains("周") {
+          fields.replaceSubrange(start..., with: [list])
+        }
+      }
+    }
+    return fields
   }
   static func document(_ source: ExtractedDocument) -> ExtractedDocument {
     var output = source
@@ -114,13 +205,24 @@ enum International {
     return [String(fields[0]), String(fields[1]), title, room]
   }
 
+  static func weekSelection(_ text: String) -> (weeks: [Int], range: ClosedRange<Int>?)? {
+    // Parse hand-entered numbers before removing any spaces for a translation.
+    if let exact = WeeksParser.customSelection(text) { return exact }
+    let label = normalized(text)
+    return label == text ? nil : WeeksParser.customSelection(label)
+  }
+
   // A timetable exported as one record per line, with explicit day and clock range.
   static func records(_ input: String, slots: [PeriodSlot]) -> [CourseDraft]? {
     let lines = input.split(whereSeparator: \.isNewline)
     var rows = [CourseDraft]()
-    for line in lines {
-      var parts = line.split(whereSeparator: { "|\t;,".contains($0) }).map {
-        String($0).trimmingCharacters(in: .whitespaces)
+    for (index, line) in lines.enumerated() {
+      guard var parts = columns(line) else { return nil }
+      if index == 0, lines.count > 1 {
+        if parts.count == 1 && parts[0].range(of: #"(?:[课課][程]?表|timetable|schedule)$"#,
+                                                 options: [.regularExpression, .caseInsensitive]) != nil { continue }
+        if parts.count >= 3 && ["day","weekday","星期","曜日","요일","jour","dia","gun"].contains(fold(parts[0])) &&
+           ["time","时间","時間","시각","시간","heure","hora","saat"].contains(fold(parts[1])) { continue }
       }
       if parts.count == 1, let fields = spacedRecord(parts[0]) { parts = fields }
       guard parts.count >= 3, let day = WeekdayName.detect(in: normalized(parts[0])),
@@ -131,14 +233,16 @@ enum International {
         let end = TimeFormat.minutes(from: times[1]), start < end
       else { return nil }
       var draft = CourseDraft(name: parts[2], weekday: day, startMinutes: start, endMinutes: end)
-      for field in parts.dropFirst(3) {
+      var weekFields: [String] = []
+      for field in parts.dropFirst(3) where !field.isEmpty {
         let t = normalized(field)
         if t.hasPrefix("教室:") {
           draft.classroom = String(t.dropFirst(3))
         } else if t.hasPrefix("教师:") {
           draft.teacher = String(t.dropFirst(3))
-        } else if t.contains("周") {
-          draft.weeks = WeeksParser.parse(t)
+        } else if t.contains("周") || t.range(of: #"^\d{1,2}(?:[-,、]\d{1,2})+(?:\(?[单双]\)?)?$"#,
+                                              options: .regularExpression) != nil {
+          weekFields.append(t)
         } else if field.range(of: #"^[A-Za-z]?-?\d{2,5}$"#, options: .regularExpression) != nil {
           draft.classroom = field
         } else {
@@ -147,6 +251,16 @@ enum International {
       }
       draft.complete(with: slots, preferPeriods: false)
       guard draft.canCommit else { return nil }
+      if !weekFields.isEmpty {
+        let input = weekFields.joined(separator: ",")
+        if let selection = WeeksParser.customSelection(input) {
+          draft.weeks = selection.weeks
+          draft.weekRange = selection.range
+        } else {
+          // An unrecognised range must be reviewed, not silently extended to every week.
+          draft.invalidWeekInput = input
+        }
+      }
       rows.append(draft)
     }
     return rows.isEmpty ? nil : rows

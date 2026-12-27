@@ -55,7 +55,7 @@ struct WatchRootView: View {
             TimelineView(.periodic(from: .now, by: 30)) { context in
                 if let payload = store.payload, !payload.courses.isEmpty {
                     let today = ScheduleQuery.day(context.date, courses: payload.courses, semesterStart: payload.semesterStart)
-                    let tomorrow = ScheduleQuery.day(context.date.addingTimeInterval(86_400), courses: payload.courses,
+                    let tomorrow = ScheduleQuery.day(SemesterCalendar.nextDay(after: context.date), courses: payload.courses,
                                                      semesterStart: payload.semesterStart)
                     let next = ScheduleQuery.current(courses: payload.courses, semesterStart: payload.semesterStart, now: context.date)
                     List {

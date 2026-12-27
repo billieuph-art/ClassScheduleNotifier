@@ -1,10 +1,12 @@
 import SwiftData
 import SwiftUI
+import UIKit
 
 struct SettingsView: View {
     @Namespace private var motion
     @AppStorage(L.key) private var language = ""
     @Environment(\.modelContext) private var context
+    @Environment(\.scenePhase) private var scenePhase
     @Query private var courses: [Course]
 
     @AppStorage(SharedSettings.Key.semesterStart, store: SharedSettings.defaults) private var semesterStartRaw: Double = 0
@@ -22,10 +24,16 @@ struct SettingsView: View {
     @State private var permissionAlert: String?
     @State private var openSettingsAfterAlert = false
     @State private var liveActivityAlert: String?
+    @State private var saveError: String?
 
     private var semesterStart: Binding<Date> {
-        Binding(get: { Date(timeIntervalSinceReferenceDate: semesterStartRaw) },
-                set: { semesterStartRaw = $0.timeIntervalSinceReferenceDate })
+        // Existing settings may contain the first teaching date, even a Sunday.
+        // Show the same Monday that the weekly timetable uses as its origin.
+        func monday(_ date: Date) -> Date {
+            SemesterCalendar.semesterStart(forTeachingWeek: 1, referenceDate: date) ?? date
+        }
+        return Binding(get: { monday(Date(timeIntervalSinceReferenceDate: semesterStartRaw)) },
+                       set: { semesterStartRaw = monday($0).timeIntervalSinceReferenceDate })
     }
 
     var body: some View {
@@ -33,7 +41,7 @@ struct SettingsView: View {
             Form {
                 Section {
                     ThemeLink(space: motion)
-                    Picker(L.t("语言"), selection:$language) {
+                    Picker(L.t("语言"), selection:$language.tactile()) {
                         Text(L.t("跟随系统")).tag("")
                         ForEach(L.languages.indices, id:\.self) { index in
                             Text(verbatim:L.names[index]).tag(L.languages[index])
@@ -44,31 +52,35 @@ struct SettingsView: View {
                     Text(L.t("无论界面选择哪种语言，混合语言识别始终开启。"))
                 }
                 Section(L.t("学期")) {
-                    DatePicker(L.t("第 1 周周一"), selection: semesterStart, displayedComponents: .date)
+                    DatePicker(L.t("第 1 周周一"), selection: semesterStart.tactile(), displayedComponents: .date)
                     NavigationLink(L.t("作息时间（每节课的时间）")) {
-                        PeriodTableEditor().motionDestination("periods", in: motion)
+                        PeriodTableEditor().onAppear { ClassioTouch.action() }.motionDestination("periods", in: motion)
                     }
                     .accessibilityIdentifier("periods")
-                    .motionSource("periods", in: motion, radius: 14)
+                    .matchedTransitionSource(id: "periods", in: motion)
                     Toggle(L.t("课表显示周末"), isOn: $showWeekend)
                 }
 
                 Section {
-                    Stepper(L.t("上课前 {0} 分钟提醒", reminderMinutes), value: $reminderMinutes, in: 5...120, step: 5)
+                    Stepper(L.t("上课前 {0} 分钟提醒", reminderMinutes), value: $reminderMinutes.tactile(), in: 5...120, step: 5)
                     LabeledContent(L.t("通知权限"), value: notificationStatus)
                     Button(L.t("打开通知设置")) {
+                        ClassioTouch.action()
                         NotificationScheduler.shared.openNotificationSettings()
                     }
                     Button(L.t("发送测试通知（5秒后）")) {
+                        ClassioTouch.action()
                         Task {
-                            permissionAlert = await NotificationScheduler.shared.scheduleTestNotification()
-                            openSettingsAfterAlert = permissionAlert?.contains(L.t("系统设置")) == true
-                                || permissionAlert?.contains(L.t("没有通知权限")) == true
+                            let outcome = await NotificationScheduler.shared.scheduleTestNotification()
+                            openSettingsAfterAlert = outcome.shouldOpenSettings
+                            permissionAlert = outcome.message
+                            await refreshNotificationStatus()
                         }
                     }
                     Toggle(L.t("自动开启实时活动"), isOn: $autoLiveActivity)
                     LabeledContent(L.t("实时活动"), value: LiveActivityManager.shared.statusText)
                     Button(L.t("立即开启下一节课实时活动")) {
+                        ClassioTouch.action()
                         Task {
                             let result = await LiveActivityManager.shared.startNext(courses: DataStore.shared.snapshots())
                             liveActivityAlert = result.message
@@ -80,7 +92,7 @@ struct SettingsView: View {
 
                 Section {
                     Toggle(L.t("自动归类上课照片"), isOn: $autoClassifyPhotos)
-                    Stepper(L.t("前后容差 {0} 分钟", tolerance), value: $tolerance, in: 0...30, step: 5)
+                    Stepper(L.t("前后容差 {0} 分钟", tolerance), value: $tolerance.tactile(), in: 0...30, step: 5)
                     Toggle(L.t("只归类学习资料（板书、PPT 等）"), isOn: $onlyStudyPhotos)
                     Toggle(L.t("同时保存到“文件”App"), isOn: $exportToFiles)
                 } header: {
@@ -99,35 +111,58 @@ struct SettingsView: View {
                 }
 
                 Section {
-                    Button(L.t("清空全部课程"), role: .destructive) { confirmClear = true }
+                    Button(L.t("清空全部课程"), role: .destructive) { ClassioTouch.action(); confirmClear = true }
                 }
 
                 Section {
                     NavigationLink(L.t("隐私政策")) {
-                        ClassioPrivacyView().motionDestination("privacy", in: motion)
+                        ClassioPrivacyView().onAppear { ClassioTouch.action() }.motionDestination("privacy", in: motion)
                     }
-                    .motionSource("privacy", in: motion, radius: 14)
+                    // The Form owns the rounded row. A second mask here
+                    // rounds the tight text bounds and cuts off CJK strokes.
+                    .matchedTransitionSource(id: "privacy", in: motion)
                     Link(L.t("联系技术支持"), destination: URL(string: "mailto:billieuph@gmail.com")!)
                     LabeledContent(L.t("版本"), value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0")
                 }
             }
+            .toggleStyle(SettingsSwitchStyle())
             .scrollContentBackground(.hidden)
             .background(GlassBackground())
             .navigationTitle(L.t("设置"))
-            .task { await refreshNotificationStatus() }
+            .task(id: scenePhase) {
+                if scenePhase == .active { await refreshNotificationStatus() }
+            }
             .onChange(of: reminderMinutes) { _, _ in Task { await refresh() } }
+            .onChange(of: autoLiveActivity) { _, _ in Task { await refresh() } }
             .onChange(of: semesterStartRaw) { _, _ in Task { await refresh() } }
             .confirmationDialog(L.t("确定清空全部 {0} 门课程？", courses.count), isPresented: $confirmClear, titleVisibility: .visible) {
                 Button(L.t("清空"), role: .destructive) {
                     for course in courses { context.delete(course) }
-                    try? context.save()
-                    Task { await refresh() }
+                    do {
+                        try context.save()
+                        ClassioTouch.action()
+                        Task { await refresh() }
+                    } catch {
+                        context.rollback()
+                        saveError = error.localizedDescription
+                    }
                 }
+            }
+            .alert(L.t("保存失败"), isPresented: Binding(get: { saveError != nil }, set: { if !$0 { saveError = nil } })) {
+                Button(L.t("好"), role: .cancel) {}
+            } message: {
+                Text(saveError ?? "")
             }
             .alert(L.t("通知权限"), isPresented: Binding(get: { permissionAlert != nil }, set: { if !$0 { permissionAlert = nil } })) {
                 if openSettingsAfterAlert {
-                    Button(L.t("打开本 App 设置页")) { NotificationScheduler.shared.openAppSettings() }
-                    Button(L.t("打开通知设置")) { NotificationScheduler.shared.openNotificationSettings() }
+                    Button(L.t("打开本 App 设置页")) {
+                        ClassioTouch.action()
+                        NotificationScheduler.shared.openAppSettings()
+                    }
+                    Button(L.t("打开通知设置")) {
+                        ClassioTouch.action()
+                        NotificationScheduler.shared.openNotificationSettings()
+                    }
                     Button(L.t("取消"), role: .cancel) {}
                 } else {
                     Button(L.t("好"), role: .cancel) {}
@@ -151,19 +186,6 @@ struct SettingsView: View {
     private func refreshNotificationStatus() async {
         notificationStatus = await NotificationScheduler.shared.authorizationStatusText
     }
-
-    private func handleNotificationPermission() async {
-        let outcome = await NotificationScheduler.shared.ensurePermission()
-        openSettingsAfterAlert = outcome.shouldOpenSettings
-        permissionAlert = outcome.message
-        await refreshNotificationStatus()
-        if outcome == .granted || outcome == .provisional {
-            await AppCoordinator.shared.refreshAll()
-        } else if outcome.shouldOpenSettings {
-            try? await Task.sleep(for: .milliseconds(400))
-            NotificationScheduler.shared.openAppSettings()
-        }
-    }
 }
 
 struct PeriodTableEditor: View {
@@ -173,7 +195,7 @@ struct PeriodTableEditor: View {
     @State private var breakMinutes = SharedSettings.periodBreakMinutes
     @State private var firstStartMinutes: Int = SharedSettings.periodSlots.first?.startMinutes ?? 8 * 60
     @State private var autoCascade = true
-    @State private var suppressCascade = false
+    @State private var updateError: String?
 
     private var nextSlot: PeriodSlot? {
         PeriodTable.nextSlot(after: slots, firstStartMinutes: firstStartMinutes,
@@ -183,11 +205,11 @@ struct PeriodTableEditor: View {
     var body: some View {
         Form {
             Section {
-                Stepper(L.t("每节课时长 {0} 分钟", durationMinutes), value: $durationMinutes, in: 5...120, step: 5)
-                Stepper(L.t("课间休息 {0} 分钟", breakMinutes), value: $breakMinutes, in: 0...60, step: 5)
-                DatePicker(L.t("第一节上课"), selection: binding(for: $firstStartMinutes), displayedComponents: .hourAndMinute)
+                Stepper(L.t("每节课时长 {0} 分钟", durationMinutes), value: parameter($durationMinutes).tactile(), in: 5...120, step: 5)
+                Stepper(L.t("课间休息 {0} 分钟", breakMinutes), value: parameter($breakMinutes).tactile(), in: 0...60, step: 5)
+                DatePicker(L.t("第一节上课"), selection: binding(for: parameter($firstStartMinutes)).tactile(), displayedComponents: .hourAndMinute)
                 Toggle(L.t("改完后自动重排后面所有节"), isOn: $autoCascade)
-                Button(L.t("按以上规则重新生成全部作息")) { applyCascade(updateCourses: true) }
+                Button(L.t("按以上规则重新生成全部作息")) { ClassioTouch.action(); applyCascade(updateCourses: true) }
             } header: {
                 Text(L.t("批量设置"))
             } footer: {
@@ -205,26 +227,28 @@ struct PeriodTableEditor: View {
 
             ForEach($slots) { $slot in
                 Section(L.t("第 {0} 节 · {1}–{2}", slot.index, TimeFormat.string(slot.startMinutes), TimeFormat.string(slot.endMinutes))) {
-                    DatePicker(L.t("上课"), selection: binding(for: $slot.startMinutes), displayedComponents: .hourAndMinute)
-                    DatePicker(L.t("下课"), selection: binding(for: $slot.endMinutes), displayedComponents: .hourAndMinute)
+                    DatePicker(L.t("上课"), selection: binding(for: $slot.startMinutes).tactile(), displayedComponents: .hourAndMinute)
+                    DatePicker(L.t("下课"), selection: binding(for: $slot.endMinutes).tactile(), displayedComponents: .hourAndMinute)
                 }
             }
             Section {
                 Button(L.t("增加一节")) {
                     guard let nextSlot else { return }
+                    ClassioTouch.selection()
                     slots.append(nextSlot)
                 }
                 .disabled(nextSlot == nil)
                 if slots.count > 1 {
-                    Button(L.t("删除最后一节"), role: .destructive) { slots.removeLast() }
+                    Button(L.t("删除最后一节"), role: .destructive) { ClassioTouch.selection(); slots.removeLast() }
                 }
                 Button(L.t("恢复默认")) {
-                    suppressCascade = true
+                    ClassioTouch.action()
                     slots = PeriodTable.defaultSlots
                     firstStartMinutes = slots.first?.startMinutes ?? 8 * 60
                     durationMinutes = 45
                     breakMinutes = 10
-                    suppressCascade = false
+                    SharedSettings.periodDurationMinutes = durationMinutes
+                    SharedSettings.periodBreakMinutes = breakMinutes
                 }
             } footer: {
                 if nextSlot == nil {
@@ -232,7 +256,7 @@ struct PeriodTableEditor: View {
                 }
             }
             Section {
-                Button(L.t("按新作息更新所有课程时间")) { applyToCourses() }
+                Button(L.t("按新作息更新所有课程时间")) { ClassioTouch.action(); applyToCourses() }
             } footer: {
                 Text(L.t("根据每门课的节次重新计算上下课时间。"))
             }
@@ -241,47 +265,31 @@ struct PeriodTableEditor: View {
         .background(GlassBackground())
         .animation(reduce ? .easeOut(duration: 0.14) : .smooth(duration: 0.3), value: slots.count)
         .navigationTitle(L.t("作息时间"))
-        .onChange(of: durationMinutes) { _, newValue in
-            SharedSettings.periodDurationMinutes = newValue
-            if autoCascade { applyCascade(updateCourses: true) }
-        }
-        .onChange(of: breakMinutes) { _, newValue in
-            SharedSettings.periodBreakMinutes = newValue
-            if autoCascade { applyCascade(updateCourses: true) }
-        }
-        .onChange(of: firstStartMinutes) { _, _ in
-            if autoCascade { applyCascade(updateCourses: true) }
-        }
         .onChange(of: slots) { _, newValue in
-            guard !suppressCascade else { return }
+            guard SharedSettings.periodSlots != newValue else { return }
             SharedSettings.periodSlots = newValue
             Task { await AppCoordinator.shared.refreshAll() }
         }
-        .onAppear {
-            // 若当前作息把课间算进了课时（如下课时间=下一节上课），按批量参数纠正一次
-            if slotsLookMergedWithBreak() {
-                applyCascade(updateCourses: true)
-            }
+        .alert(L.t("保存失败"), isPresented: Binding(get: { updateError != nil }, set: { if !$0 { updateError = nil } })) {
+            Button(L.t("好"), role: .cancel) {}
+        } message: {
+            Text(updateError ?? "")
         }
     }
 
-    /// 检测「08:50–09:40、09:40–10:30」这种把课间吃进课时的错误作息。
-    private func slotsLookMergedWithBreak() -> Bool {
-        guard slots.count >= 2, breakMinutes > 0 else { return false }
-        var suspicious = 0
-        for index in 0..<(slots.count - 1) {
-            let current = slots[index]
-            let next = slots[index + 1]
-            let duration = current.endMinutes - current.startMinutes
-            if current.endMinutes == next.startMinutes, duration == durationMinutes + breakMinutes {
-                suspicious += 1
-            }
-        }
-        return suspicious >= 2
+    // Only edits to the three rule controls should cascade. Restoring the
+    // default table (including lunch) and opening this page are not edits.
+    private func parameter(_ value: Binding<Int>) -> Binding<Int> {
+        Binding(get: { value.wrappedValue }, set: { updated in
+            guard updated != value.wrappedValue else { return }
+            value.wrappedValue = updated
+            SharedSettings.periodDurationMinutes = durationMinutes
+            SharedSettings.periodBreakMinutes = breakMinutes
+            if autoCascade { applyCascade(updateCourses: true) }
+        })
     }
 
     private func applyCascade(updateCourses: Bool) {
-        suppressCascade = true
         let count = max(slots.count, 1)
         slots = PeriodTable.cascade(count: count,
                                     firstStartMinutes: firstStartMinutes,
@@ -290,18 +298,25 @@ struct PeriodTableEditor: View {
         SharedSettings.periodDurationMinutes = durationMinutes
         SharedSettings.periodBreakMinutes = breakMinutes
         SharedSettings.periodSlots = slots
-        suppressCascade = false
         if updateCourses { applyToCourses() }
         else { Task { await AppCoordinator.shared.refreshAll() } }
     }
 
     private func applyToCourses() {
         for course in DataStore.shared.courses() {
-            if let s = PeriodTable.slot(course.startPeriod, in: slots) { course.startMinutes = s.startMinutes }
-            if let e = PeriodTable.slot(course.endPeriod, in: slots) { course.endMinutes = e.endMinutes }
+            guard let time = PeriodTable.interval(from: course.startPeriod, through: course.endPeriod, in: slots)
+            else { continue }
+            course.startMinutes = time.start
+            course.endMinutes = time.end
         }
-        DataStore.shared.save()
-        Task { await AppCoordinator.shared.refreshAll() }
+        let context = DataStore.shared.context
+        do {
+            try context.save()
+            Task { await AppCoordinator.shared.refreshAll() }
+        } catch {
+            context.rollback()
+            updateError = error.localizedDescription
+        }
     }
 
     private func binding(for minutes: Binding<Int>) -> Binding<Date> {
@@ -323,7 +338,7 @@ private struct ThemeLink: View {
 
     var body: some View {
         NavigationLink {
-            ThemePicker().motionDestination("theme", in: space)
+            ThemePicker().onAppear { ClassioTouch.action() }.motionDestination("theme", in: space)
         } label: {
             HStack(spacing: 12) {
                 Circle().fill(LinearGradient(colors: theme.palette(dark: scheme == .dark, tint: tint),
@@ -336,7 +351,7 @@ private struct ThemeLink: View {
             }
         }
         .accessibilityIdentifier("themePicker")
-        .motionSource("theme", in: space, radius: 16)
+        .matchedTransitionSource(id: "theme", in: space)
     }
 }
 
@@ -361,7 +376,7 @@ private struct ThemePicker: View {
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 14),
                                          count: type.isAccessibilitySize ? 1 : 2), spacing: 16) {
                     ForEach(BackgroundTheme.allCases.filter { $0 != .custom }) { item in
-                        Button { theme = item } label: {
+                        Button { if theme != item { ClassioTouch.selection(); theme = item } } label: {
                             VStack(alignment: .leading, spacing: 10) {
                                 swatch(item)
                                 Text(item.title).font(.subheadline.weight(.medium)).padding(.horizontal, 6)
@@ -374,7 +389,7 @@ private struct ThemePicker: View {
                     }
                 }
                 HStack(spacing: 16) {
-                    Button { theme = .custom } label: {
+                    Button { if theme != .custom { ClassioTouch.selection(); theme = .custom } } label: {
                         HStack(spacing: 10) {
                             swatch(.custom, height: 46).frame(width: 54)
                             Text(BackgroundTheme.custom.title)
@@ -428,6 +443,87 @@ private struct ThemePicker: View {
                         .matchedGeometryEffect(id: "outline", in: selection)
                 }
             }
+        }
+    }
+}
+
+// A short tap immediately after scrolling can finish before the native
+// switch sends valueChanged. Both paths request the same destination, so
+// a tap that reaches both changes the value once. Drags stay native.
+private struct SettingsSwitchStyle: ToggleStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        let switchValue = configuration.$isOn.tactile()
+        return Toggle(isOn: switchValue) { configuration.label }
+            .toggleStyle(.switch)
+            .gesture(SettingsTap(value: switchValue))
+    }
+}
+
+// Observe a completed tap without delaying or cancelling the switch's
+// own tracking. A swipe, a scroll or a cancelled press is not a tap.
+private struct SettingsTap: UIGestureRecognizerRepresentable {
+    let value: Binding<Bool>
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                               shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+            true
+        }
+    }
+
+    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator() }
+
+    // On iOS 26, a drag from one end of a switch to the other can still
+    // qualify as a tap. Measure travel in the window, not the moving thumb.
+    final class ShortTap: UITapGestureRecognizer {
+        var source: Binding<Bool>?
+        private(set) var target = false
+        private var origin = CGPoint.zero
+        private var start: TimeInterval = 0
+
+        override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+            guard let finger = touches.first, let source else { state = .failed; return }
+            // A second press may arrive before SwiftUI draws the first change.
+            target = !source.wrappedValue
+            origin = finger.location(in: nil)
+            start = finger.timestamp
+            super.touchesBegan(touches, with: event)
+        }
+
+        private func stationary(_ touches: Set<UITouch>) -> Bool {
+            guard let finger = touches.first else { return false }
+            let point = finger.location(in: nil)
+            return finger.timestamp - start < 0.25 && hypot(point.x - origin.x, point.y - origin.y) < 10
+        }
+
+        override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+            guard stationary(touches) else { state = .failed; return }
+            super.touchesMoved(touches, with: event)
+        }
+
+        override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+            guard stationary(touches) else { state = .failed; return }
+            super.touchesEnded(touches, with: event)
+        }
+    }
+
+    func makeUIGestureRecognizer(context: Context) -> ShortTap {
+        let tap = ShortTap()
+        tap.source = value
+        tap.delegate = context.coordinator
+        tap.cancelsTouchesInView = false
+        tap.delaysTouchesBegan = false
+        tap.delaysTouchesEnded = false
+        return tap
+    }
+
+    func updateUIGestureRecognizer(_ recognizer: ShortTap, context: Context) {
+        recognizer.source = value
+    }
+
+    func handleUIGestureRecognizerAction(_ recognizer: ShortTap, context: Context) {
+        if recognizer.state == .ended, value.wrappedValue != recognizer.target {
+            value.wrappedValue = recognizer.target
         }
     }
 }

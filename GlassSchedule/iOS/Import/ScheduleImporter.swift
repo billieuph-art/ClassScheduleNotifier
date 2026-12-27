@@ -47,7 +47,7 @@ struct ImportOutcome {
             var draft = value
             draft.applyImportSafety()
             return draft
-        }.sorted { ($0.weekday, $0.startPeriod, $0.startMinutes) < ($1.weekday, $1.startPeriod, $1.startMinutes) }
+        }.sorted { ($0.weekday, $0.startMinutes, $0.startPeriod) < ($1.weekday, $1.startMinutes, $1.startPeriod) }
     }
 }
 
@@ -59,7 +59,12 @@ enum ScheduleImporter {
         let document = International.document(original)
         if document.items.isEmpty, document.icsCourses.isEmpty,
            let rows = International.records(document.plainText, slots: SharedSettings.periodSlots) {
-            return ImportOutcome(drafts: dedupe(rows), engine: .rules)
+            // An explicit table can list parallel classes taught by different people.
+            var seen = Set<String>()
+            let distinct = rows.filter {
+                seen.insert($0.dedupeKey + "|" + $0.teacher + "|" + ($0.invalidWeekInput ?? "")).inserted
+            }
+            return ImportOutcome(drafts: distinct, engine: .rules)
         }
         let slots = SharedSettings.periodSlots
         if !document.icsCourses.isEmpty {
@@ -188,7 +193,17 @@ enum ScheduleImporter {
         let weeks = scope.weeks(detectedWeek: detectedWeek)
         for index in drafts.indices {
             if !overwriteExplicit, !drafts[index].weeks.isEmpty { continue }
-            drafts[index].weeks = weeks
+            drafts[index].invalidWeekInput = nil
+            if scope == .oddWeeks || scope == .evenWeeks {
+                let bounds = drafts[index].weekRange ?? ImportWeekScope.defaultRange
+                let values = WeeksParser.alternating(odd: scope == .oddWeeks, in: bounds)
+                if !values.isEmpty {
+                    drafts[index].weekRange = bounds
+                    drafts[index].weeks = values
+                }
+            } else {
+                drafts[index].weeks = weeks
+            }
         }
     }
 
@@ -352,7 +367,10 @@ enum ScheduleImporter {
             guard matches.count == 1 else { continue }
             if result[index].classroom.isEmpty { result[index].classroom = draft.classroom }
             if result[index].teacher.isEmpty { result[index].teacher = draft.teacher }
-            if fillWeeks, result[index].weeks.isEmpty { result[index].weeks = draft.weeks }
+            if fillWeeks, result[index].weeks.isEmpty, !draft.weeks.isEmpty {
+                result[index].weeks = draft.weeks
+                result[index].weekRange = draft.weekRange
+            }
             if result[index].startPeriod <= 0, draft.startPeriod > 0,
                !result[index].hasClockTime ||
                 (result[index].startMinutes == draft.startMinutes && result[index].endMinutes == draft.endMinutes) {

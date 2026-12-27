@@ -43,7 +43,7 @@
 "从网页或聊天里复制的课表文字" = "Copy from a site or chat";
 "正在识别课程表…" = "Reading schedule…";
 "正在用本地规则识别课程表…" = "Reading on device…";
-"可用 Apple 智能辅助；超星网格也会优先用本地规则。" = "Apple Intelligence can assist local recognition.";
+"可用 Apple 智能辅助" = "Apple Intelligence can assist local recognition.";
 "此机型无 Apple 智能，将使用本机 Vision OCR + 本地规则识别（可正常导入截图）。" = "Using Vision and local rules without Apple Intelligence.";
 "粘贴课表文字" = "Paste schedule";
 "识别" = "Read";
@@ -283,3 +283,15 @@
 "月岩" = "Moonstone";
 "自选颜色" = "Custom color";
 "背景会跟随系统切换浅色和深色，课程颜色保持不变。" = "The background follows light and dark mode. Course colors stay the same.";
+"添加成功" = "Added";
+"按时间轴估算" = "Estimated from timeline";
+"请填写 1 到 30 之间的周次，例如 1-8 或 1,3,5。" = "Enter weeks from 1 to 30, such as 1-8 or 1,3,5.";
+"请检查周次" = "Check the week selection";
+"逐门设置" = "Per course";
+"每门课按各自的周次保存。" = "Each course keeps its own weeks.";
+"导入「{0}」" = "Import “{0}”";
+"减少一节" = "Remove a period";
+"下课时间须晚于上课时间。" = "End time must be after start time.";
+"保存失败" = "Couldn’t save";
+"勾选缺少教室和教师的课程（{0}）" = "Select classes missing both room and instructor ({0})";
+"取消勾选缺少教室和教师的课程（{0}）" = "Deselect classes missing both room and instructor ({0})";

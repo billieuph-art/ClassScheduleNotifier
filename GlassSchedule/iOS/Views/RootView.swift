@@ -6,7 +6,7 @@ struct RootView: View {
     @AppStorage("hasOnboarded", store: SharedSettings.defaults) private var hasOnboarded = false
 
     var body: some View {
-        TabView(selection:$selection) {
+        TabView(selection:$selection.tactile()) {
             Tab(L.t("今天"), systemImage: "sun.max", value: 0) { TodayView() }
             Tab(L.t("课表"), systemImage: "calendar", value: 1) { WeekView() }
             Tab(L.t("复习资料"), systemImage: "photo.stack", value: 2) { MaterialsView() }
@@ -50,6 +50,7 @@ struct OnboardingView: View {
                 }
                 Spacer()
                 Button {
+                    ClassioTouch.action()
                     working = true
                     Task {
                         await NotificationScheduler.shared.requestAuthorization()

@@ -65,12 +65,14 @@ enum TextExtractor {
 
     static func extract(cgImage: CGImage) async throws -> ExtractedDocument {
         var items = try await recognize(cgImage, page: 0)
+        if let table = try await PrintedTimetable.extract(cgImage, seed: items) { return table }
         if let table = try await subjectGrid(cgImage, seed: items) { return table }
         if let table = try await ruledWeek(cgImage, seed: items) {return table}
         if let table = try await schoolTable(cgImage, seed: items) {return table}
         items = try await refineSchedule(cgImage, items)
         if let list = courseList(items) { return list }
-        items = await recoverHeaders(cgImage, items:items)
+        let daily = PrintedTimetable.isDailyList(items)
+        if !daily { items = await recoverHeaders(cgImage, items: items) }
         // On dense screenshots Vision can drop small text near an
         // edge. Retry overlapping strips and bring their positions back into
         // the original image coordinate system before building the grid.
@@ -81,7 +83,9 @@ enum TextExtractor {
         }.count
         if (cgImage.height > cgImage.width && items.count >= 30)
             || (teacherLabels >= 8 && roomLabels != teacherLabels) {
-            items = await recoverDenseText(cgImage, initial: items)
+            let recovered = await recoverDenseText(cgImage, initial: items, daily: daily)
+            if recovered.schoolRows != nil { return recovered }
+            items = recovered.items
         }
         // Learn the room line's offset from neighboring teacher/room pairs.
         // Read the missing pixels in isolation, never infer a room number.
@@ -502,7 +506,7 @@ enum TextExtractor {
         return rescanned.isStrictSuperset(of: existing) ? recognized : nil
     }
 
-    private static func recoverDenseText(_ image: CGImage, initial: [TextItem]) async -> [TextItem] {
+    private static func recoverDenseText(_ image: CGImage, initial: [TextItem], daily: Bool) async -> ExtractedDocument {
         let w = CGFloat(image.width), h = CGFloat(image.height)
         let full = CGRect(x: 0, y: 0, width: w, height: h)
         var regions = [
@@ -550,8 +554,11 @@ enum TextExtractor {
                     output[i] = item
                 }
             }
+            if daily, let complete = PrintedTimetable.completeDailyList(OCRCleanup.dedupeItems(output)) {
+                return complete
+            }
         }
-        return OCRCleanup.dedupeItems(output)
+        return ExtractedDocument(items: OCRCleanup.dedupeItems(output))
     }
 
     #if canImport(UIKit)
@@ -692,25 +699,27 @@ enum TextExtractor {
         func index(_ item: TextItem) -> Int? {
             items.firstIndex { similar($0.rect,item.rect) }
         }
-        func scaled(_ factor: Double) -> CGImage? {
-            let w = Int(Double(image.width)*factor), h = Int(Double(image.height)*factor)
+        func scaled(_ factor: Double, source: CGImage? = nil) -> CGImage? {
+            let input = source ?? image
+            let w = Int(Double(input.width)*factor), h = Int(Double(input.height)*factor)
             guard w > 0, h > 0, w <= 4800, h <= 4800,
                   let ctx = CGContext(data:nil,width:w,height:h,bitsPerComponent:8,bytesPerRow:0,
                                       space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue)
             else {return nil}
             ctx.interpolationQuality = .high
-            ctx.draw(image,in:CGRect(x:0,y:0,width:w,height:h))
+            ctx.draw(input,in:CGRect(x:0,y:0,width:w,height:h))
             return ctx.makeImage()
         }
         func literal(_ input: CGImage, _ tag: String) async throws -> [TextItem] {
             try Task.checkCancellation()
             return (try? await read(input,page:0,codesOnly:false,preference:[tag],auto:false,literal:true)) ?? []
         }
-        func cropText(_ item: TextItem, _ tag: String) async throws -> String? {
+        func cropText(_ item: TextItem, _ tag: String, scale: Double = 1) async throws -> String? {
             let box = item.rect.applying(CGAffineTransform(scaleX:width,y:height))
             let pad = min(10, max(4,round(box.height/3)))
             guard let crop = image.cropping(to:box.insetBy(dx:-pad-2,dy:-pad).integral) else {return nil}
-            let local = try await literal(crop,tag)
+            guard let input = scale == 1 ? crop : scaled(scale, source: crop) else { return nil }
+            let local = try await literal(input, tag)
             return local.count == 1 ? local[0].text : nil
         }
         func fold(_ s: String) -> String {
@@ -830,15 +839,46 @@ enum TextExtractor {
                     }
                 }
             }
-            // An adjacent grid line can look like one trailing letter. Only
-            // remove it if an enlarged page and a separate crop both agree.
+            // Small accents can disappear at page scale, and a grid line
+            // can look like one trailing letter. Require the enlarged page
+            // and an independent crop at the same location to agree.
             if !turkish && matches(source, #"(?i)professeur|semaines?|lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche"#),
                let larger = scaled(1.25) {
                 for token in try await literal(larger, tag) where matches(token.text, #"^\p{Lu}[\p{Latin} '-]{3,}$"#) {
-                    guard let i = index(token), items[i].text.count == token.text.count + 1,
-                          items[i].text.dropLast() == token.text, items[i].text.last?.isLetter == true,
-                          try await cropText(items[i], tag) == token.text else { continue }
-                    items[i] = token
+                    guard let i = index(token) else { continue }
+                    let current = items[i].text
+                    let trailingStroke = current.count == token.text.count + 1 &&
+                        current.dropLast() == token.text && current.last?.isLetter == true
+                    let accent = richer(token.text, current) &&
+                        token.text.compare(current, options: .diacriticInsensitive) == .orderedSame
+                    guard trailingStroke || accent,
+                          let local = try await cropText(items[i], tag) else { continue }
+                    if local != token.text {
+                        // The tiny crop can confirm the letters while losing
+                        // the accent. Confirm the whole spelling at a second
+                        // scale before removing a suspected extra stroke.
+                        guard trailingStroke, richer(token.text, local),
+                              token.text.compare(local, options: .diacriticInsensitive) == .orderedSame,
+                              try await cropText(items[i], tag, scale: 1.5) == token.text else { continue }
+                    }
+                    if trailingStroke { items[i] = token }
+                    else { items[i].text = token.text }
+                }
+            }
+            // Mixed-language grids can have a French field label but a
+            // Turkish name. Check only uncertain names, never replace a
+            // base letter, and keep the original field label and geometry.
+            if turkish && !agenda {
+                for token in base where token.confidence < 0.8 {
+                    guard let i = index(token), let old = field(items[i].text),
+                          old.count >= 3, items[i].text.hasSuffix(old),
+                          let seen = value(token.text), fold(seen) == fold(old),
+                          let line = try await cropText(token, tag), let proposed = value(line),
+                          richer(proposed, old),
+                          proposed.compare(old, options: .diacriticInsensitive) == .orderedSame,
+                          let enlarged = try await cropText(token, tag, scale: 1.5),
+                          value(enlarged) == proposed else { continue }
+                    items[i].text = String(items[i].text.dropLast(old.count)) + proposed
                 }
             }
             if agenda && turkish {
@@ -967,7 +1007,7 @@ enum TextExtractor {
         return items
     }
 
-    private static func read(_ cgImage:CGImage,page:Int,codesOnly:Bool,preference:[String],auto:Bool,literal:Bool = false,tableMode:Bool = false) async throws -> [TextItem] {
+    static func read(_ cgImage:CGImage,page:Int,codesOnly:Bool,preference:[String],auto:Bool,literal:Bool = false,tableMode:Bool = false) async throws -> [TextItem] {
         var request = RecognizeTextRequest()
         request.recognitionLevel = .accurate
         request.usesLanguageCorrection = !codesOnly && !literal
@@ -1030,7 +1070,7 @@ extension UIImage {
 
 // A ruled school timetable differs from a feed of cards. The boundaries, not
 // the height of the text, say which bells a multi-period class spans.
-private struct SchoolRules {
+struct SchoolRules {
   let w: Int, h: Int
   let gray: [UInt8]
   let across: [CGFloat]

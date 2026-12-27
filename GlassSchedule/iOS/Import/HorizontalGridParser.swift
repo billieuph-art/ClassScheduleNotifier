@@ -71,7 +71,29 @@ enum HorizontalGridParser {
             return mappedClockHeader(text, slots: slots)
         }
         let days = items.compactMap { item in day(item).map { ($0, item) } }
-        let periods = items.compactMap { item in period(item).map { ($0, item) } }
+        var periods = items.compactMap { item in period(item).map { ($0, item) } }
+        // A two-line bell label is one header. Never replace a printed range
+        // with the nearest default or treat its clock line as another row.
+        let numbers = periods.filter { $0.0.times == nil }
+        let clocks = periods.filter { $0.0.times != nil }
+        if numbers.count >= 2, clocks.count == numbers.count,
+           let minDay = days.map({ $0.1.rect.midX }).min(),
+           periods.allSatisfy({ $0.1.rect.midX < minDay }) {
+            let ordered = numbers.sorted { $0.1.rect.midY < $1.1.rect.midY }
+            let timed = clocks.sorted { $0.1.rect.midY < $1.1.rect.midY }
+            let pitch = zip(ordered, ordered.dropFirst()).map { $1.1.rect.midY - $0.1.rect.midY }.min() ?? 0
+            let pairs = Array(zip(ordered, timed))
+            if pitch > 0, pairs.allSatisfy({ number, clock in
+                abs(number.1.rect.midY - clock.1.rect.midY) < pitch * 0.45 &&
+                abs(number.1.rect.midX - clock.1.rect.midX) < 0.05
+            }) {
+                periods = pairs.map { number, clock in
+                    var anchor = number.1
+                    anchor.rect = number.1.rect.union(clock.1.rect)
+                    return (TimeHeader(periods: number.0.periods, times: clock.0.times), anchor)
+                }
+            }
+        }
         guard days.count >= 2, periods.count >= 2, Set(days.map(\.0)).count == days.count else { return nil }
 
         func span(_ values: [CGFloat]) -> CGFloat { (values.max() ?? 0) - (values.min() ?? 0) }
@@ -92,14 +114,17 @@ enum HorizontalGridParser {
               firstCol - left > 0.04, firstRow - top > 0.04 else { return nil }
         let byDay = days.sorted { (daysDown ? y($0.1) : x($0.1)) < (daysDown ? y($1.1) : x($1.1)) }
         let byPeriod = periods.sorted { (daysDown ? x($0.1) : y($0.1)) < (daysDown ? x($1.1) : y($1.1)) }
-        for i in 1..<byDay.count where byDay[i].0 <= byDay[i-1].0 { return nil }
+        // Translate Sunday to zero only for axis ordering. Persist Sunday as 7
+        // regardless of which end of the week the source uses.
+        let offsets = byDay.map { byDay.first?.0 == 7 && $0.0 == 7 ? 0 : $0.0 }
+        guard zip(offsets, offsets.dropFirst()).allSatisfy({ $0 < $1 }) else { return nil }
         for i in 1..<byPeriod.count where !byPeriod[i].0.follows(byPeriod[i-1].0) { return nil }
 
         // Separate headers from the body; bounds are centered on neighboring
         // anchors, so a wrapped title remains in the original course cell.
         let xCenters = topLabels.map(x).sorted()
         let yCenters = leftLabels.map(y).sorted()
-        let dayGaps = zip(byDay, byDay.dropFirst()).map { max(1, $1.0 - $0.0) }
+        let dayGaps = zip(offsets, offsets.dropFirst()).map { $1 - $0 }
         let periodGaps = zip(byPeriod, byPeriod.dropFirst()).map { a, b -> Int in
             guard let p = a.0.periods, let q = b.0.periods else { return 1 }
             let typicalWidth = max(1, min(p.1 - p.0 + 1, q.1 - q.0 + 1))
@@ -419,7 +444,7 @@ enum HorizontalGridParser {
         let lines = OCRCleanup.dedupeLines(assembled)
         guard !lines.isEmpty else { return nil }
 
-        var weeks: [Int] = []
+        var weekLines = [String]()
         var teacher = ""
         var classroom = ""
         var nameParts: [String] = []
@@ -461,10 +486,11 @@ enum HorizontalGridParser {
                 time = time ?? range
                 continue
             }
-            if line.contains("周") && (line.range(of: #"\d"#, options: .regularExpression) != nil
-                || line.contains("单周") || line.contains("双周") || line.contains("每周")) {
-                let parsed = WeeksParser.parse(line)
-                if !parsed.isEmpty { weeks = parsed }
+            let label = WeeksParser.normalized(line)
+            if label.contains("周") && (label.contains(where: \.isNumber)
+                || label.contains("单周") || label.contains("双周") || label.contains("每周"))
+                || label.range(of: #"^\s*\([单双]\)\s*$"#, options: .regularExpression) != nil {
+                weekLines.append(label)
                 continue
             }
             if isRoomNumber(line) {
@@ -528,8 +554,10 @@ enum HorizontalGridParser {
         guard name.count >= 2, !OCRCleanup.isBogusCourseName(name),
               !ScheduleJunk.isNonCourseText(name) else { return nil }
 
+        let weekText = weekLines.joined(separator: " ")
         var draft = CourseDraft(name: name, classroom: classroom, teacher: teacher,
-                                weekday: weekday, weeks: weeks)
+                                weekday: weekday, weeks: WeeksParser.parse(weekText),
+                                weekRange: WeeksParser.printedRange(in: weekText))
         if let periods = column.periods {
             draft.startPeriod = periods.0
             draft.endPeriod = periods.1
@@ -542,7 +570,7 @@ enum HorizontalGridParser {
         return draft.isValid ? draft : nil
     }
 
-    private static func parsePeriodRange(_ text: String) -> (Int, Int)? {
+    static func parsePeriodRange(_ text: String) -> (Int, Int)? {
         let pattern = #"^(?:第\s*)?(\d{1,2})\s*(?:[-－–—−~～至到]\s*(\d{1,2}))?\s*节?$"#
         guard let regex = try? NSRegularExpression(pattern: pattern),
               let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
@@ -558,7 +586,7 @@ enum HorizontalGridParser {
         return (start, end)
     }
 
-    private static func parseTimeRange(_ text: String) -> (Int, Int)? {
+    static func parseTimeRange(_ text: String) -> (Int, Int)? {
         let pattern = #"(\d{1,2})[:：](\d{2})\s*[-－–—−~～至到]\s*(\d{1,2})[:：](\d{2})"#
         guard let regex = try? NSRegularExpression(pattern: pattern),
               let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),

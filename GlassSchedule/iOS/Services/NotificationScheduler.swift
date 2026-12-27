@@ -111,22 +111,21 @@ final class NotificationScheduler: NSObject, UNUserNotificationCenterDelegate {
     /// iOS 最多保留 64 条待发通知，这里只排未来 7 天内的前 60 节课，每次打开 App 或后台刷新时滚动更新。
     func reschedule(courses: [CourseSnapshot]) async {
         let settings = await center.notificationSettings()
+        let pending = await center.pendingNotificationRequests()
+        guard !Task.isCancelled else { return }
+        center.removePendingNotificationRequests(withIdentifiers: pending.map(\.identifier).filter { $0.hasPrefix(Self.idPrefix) })
         guard settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional else { return }
 
-        let pending = await center.pendingNotificationRequests()
-        center.removePendingNotificationRequests(withIdentifiers: pending.map(\.identifier).filter { $0.hasPrefix(Self.idPrefix) })
-
-        let lead = TimeInterval(SharedSettings.reminderMinutes * 60)
-        let now = Date.now
-        let upcoming = ScheduleQuery.occurrences(of: courses, from: now, to: now.addingTimeInterval(7 * 86_400),
-                                                 semesterStart: SharedSettings.semesterStart)
-        for occurrence in upcoming.prefix(60) {
-            let fireDate = occurrence.start.addingTimeInterval(-lead)
-            guard fireDate > now else { continue }
+        let lead = SharedSettings.reminderMinutes
+        let reminders = ScheduleQuery.reminders(courses: courses, semesterStart: SharedSettings.semesterStart,
+                                                now: .now, leadMinutes: lead)
+        for (occurrence, fireDate) in reminders {
+            guard !Task.isCancelled else { return }
+            guard fireDate > .now else { continue }
 
             let content = UNMutableNotificationContent()
             let course = occurrence.course
-            content.title = L.t("{0} · {1} 分钟后上课", course.name, SharedSettings.reminderMinutes)
+            content.title = L.t("{0} · {1} 分钟后上课", course.name, lead)
             content.subtitle = course.classroom.isEmpty ? course.periodText : "\(course.classroom) · \(course.periodText)"
             content.body = "\(L.day(course.weekday)) \(course.timeText)" + (course.teacher.isEmpty ? "" : " · \(course.teacher)")
             content.sound = .default
@@ -135,7 +134,7 @@ final class NotificationScheduler: NSObject, UNUserNotificationCenterDelegate {
             content.threadIdentifier = course.id.uuidString
             content.userInfo = ["courseID": course.id.uuidString, "start": occurrence.start.timeIntervalSince1970]
 
-            let comps = SemesterCalendar.calendar.dateComponents([.year, .month, .day, .hour, .minute], from: fireDate)
+            let comps = SemesterCalendar.calendar.dateComponents([.calendar, .timeZone, .year, .month, .day, .hour, .minute], from: fireDate)
             let trigger = UNCalendarNotificationTrigger(dateMatching: comps, repeats: false)
             let request = UNNotificationRequest(identifier: Self.idPrefix + occurrence.id, content: content, trigger: trigger)
             try? await center.add(request)
@@ -143,10 +142,10 @@ final class NotificationScheduler: NSObject, UNUserNotificationCenterDelegate {
     }
 
     /// 发一条 5 秒后的测试通知，方便确认权限是否真的可用。
-    func scheduleTestNotification() async -> String {
-        let settings = await center.notificationSettings()
-        guard settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional else {
-            return L.t("还没有通知权限。请在系统设置中为 Classio 打开「允许通知」。")
+    func scheduleTestNotification() async -> (message: String, shouldOpenSettings: Bool) {
+        let permission = await ensurePermission()
+        guard permission == .granted || permission == .provisional else {
+            return (permission.message, permission.shouldOpenSettings)
         }
         let content = UNMutableNotificationContent()
         content.title = "Classio"
@@ -156,9 +155,9 @@ final class NotificationScheduler: NSObject, UNUserNotificationCenterDelegate {
         let request = UNNotificationRequest(identifier: "glassschedule-test", content: content, trigger: trigger)
         do {
             try await center.add(request)
-            return L.t("已安排 5 秒后的测试通知，请回到桌面或锁屏查看。")
+            return (L.t("已安排 5 秒后的测试通知，请回到桌面或锁屏查看。"), false)
         } catch {
-            return L.t("测试通知发送失败：{0}。请检查系统设置中的通知权限。", error.localizedDescription)
+            return (L.t("测试通知发送失败：{0}。请检查系统设置中的通知权限。", error.localizedDescription), true)
         }
     }
 
@@ -174,7 +173,9 @@ final class NotificationScheduler: NSObject, UNUserNotificationCenterDelegate {
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
                                             didReceive response: UNNotificationResponse) async {
-        await startActivity(from: response.notification.request.content.userInfo)
+        let explicit = response.actionIdentifier == Self.startActivityAction
+        guard explicit || response.actionIdentifier == UNNotificationDefaultActionIdentifier else { return }
+        await startActivity(from: response.notification.request.content.userInfo, explicit: explicit)
     }
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
@@ -182,15 +183,17 @@ final class NotificationScheduler: NSObject, UNUserNotificationCenterDelegate {
         // 系统「App 通知设置」按钮会回调这里；界面已在设置里，无需额外跳转。
     }
 
-    private nonisolated func startActivity(from userInfo: [AnyHashable: Any]) async {
+    private nonisolated func startActivity(from userInfo: [AnyHashable: Any], explicit: Bool = false) async {
         guard let idString = userInfo["courseID"] as? String, let id = UUID(uuidString: idString),
               let startTS = userInfo["start"] as? TimeInterval else { return }
-        await MainActor.run {
-            guard let course = DataStore.shared.course(id: id)?.snapshot else { return }
-            let start = Date(timeIntervalSince1970: startTS)
-            let end = start.addingTimeInterval(TimeInterval((course.endMinutes - course.startMinutes) * 60))
-            let week = SemesterCalendar.weekNumber(of: start, semesterStart: SharedSettings.semesterStart)
-            Task { _ = await LiveActivityManager.shared.start(ClassOccurrence(course: course, start: start, end: end, week: week)) }
-        }
+        await startActivity(id: id, start: Date(timeIntervalSince1970: startTS), explicit: explicit)
+    }
+
+    private func startActivity(id: UUID, start: Date, explicit: Bool) async {
+        guard explicit || SharedSettings.autoLiveActivity,
+              let course = DataStore.shared.course(id: id)?.snapshot,
+              let occurrence = ScheduleQuery.scheduledClass(course: course, start: start,
+                                                             semesterStart: SharedSettings.semesterStart) else { return }
+        await LiveActivityManager.shared.start(occurrence)
     }
 }

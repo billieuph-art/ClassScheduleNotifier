@@ -95,7 +95,7 @@ enum ListScheduleParser {
         guard name.count >= 2, !ScheduleJunk.isNonCourseText(name) else { return nil }
 
         var draft = CourseDraft(name: name, classroom: classroom, teacher: teacher, weekday: day,
-                                weeks: WeeksParser.parse(weeksText))
+                                weeks: WeeksParser.parse(weeksText), weekRange: WeeksParser.printedRange(in: weeksText))
         if let (s, e) = parseTimeRange(timeText) {
             draft.startMinutes = s
             draft.endMinutes = e

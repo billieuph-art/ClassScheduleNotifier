@@ -16,6 +16,40 @@ enum LiveOCRCandidateTests {
             print(condition ? "PASS \(message)" : "FAIL \(message)")
             if !condition { failures += 1 }
         }
+        // Existing lookup keys use a literal backslash. Only the displayed
+        // message should contain a real line break before the error detail.
+        for code in ["zh-Hans", "zh-Hant"] {
+            let directory = URL(fileURLWithPath: "Shared/Core/\(code).lproj", isDirectory: true)
+            let table = Bundle(url: directory)
+            for key in ["课程未能保存，请重试。\\n{0}", "请求失败：{0}\\n请在系统设置中查看 Classio 的通知权限。"] {
+                let text = table?.localizedString(forKey: key, value: "", table: nil) ?? ""
+                check(!text.contains("\\n") && text.components(separatedBy: "\n").count == 2
+                    && text.components(separatedBy: "{0}").count == 2, "\(code) error message line break and detail")
+            }
+        }
+        let majorNames = ["我的专业","我的專業","My major","専攻","내 전공","Ma filière","Mi carrera","Bölümüm"]
+        let subjects = ["物理","物理","Physics","物理学","물리학","Physique","Física","Fizik"]
+        for (i, language) in L.languages.enumerated() {
+            check(StudyLabels.major("我的专业", language: language) == majorNames[i]
+                  && StudyLabels.major("未分类专业", language: language) != "我的专业"
+                  && StudyLabels.major("Design B-2", language: language) == "Design B-2",
+                  "\(language) default folder labels preserve custom majors")
+            check(subjects.allSatisfy { StudyLabels.title($0, language: language) == subjects[i] },
+                  "\(language) subject label from every supported interface")
+            let distinct = ["一","二","-","="].compactMap { StudyLabels.title("物理" + $0, language: language) }
+            check(Set(distinct).count == 4 && distinct.allSatisfy { $0.hasPrefix(subjects[i]) },
+                  "\(language) preserve course levels and ambiguous punctuation")
+        }
+        check(StudyLabels.title("编译原理 A7", language: "zh-Hant") == "編譯原理 A7"
+              && StudyLabels.title("編譯原理 A7", language: "zh-Hans") == "编译原理 A7",
+              "convert Chinese scripts without changing the section code")
+        check(StudyLabels.title("CS-108", language: "en") == nil
+              && StudyLabels.title("Lab B-4", language: "fr") == nil,
+              "unknown course names do not acquire a guessed subject or number")
+        let message = PhotoSortMessage.analyzing("物理", week: 5, count: 7)
+        check(message.text { StudyLabels.title($0, language: "en") ?? $0 }.contains("Physics")
+              && message.text { StudyLabels.title($0, language: "es") ?? $0 }.contains("Física"),
+              "re-render an active classification with the current course label")
         let pastedRows = [
             ("Monday 08:00-09:40 Physics Room A101", 1, "Physics", "A101"),
             ("星期二 08:00-09:40 工程 制图 教室 B203", 2, "工程制图", "B203"),
@@ -35,6 +69,102 @@ enum LiveOCRCandidateTests {
         let physics = await ScheduleImporter.parse(ExtractedDocument(plainText: pastedRows[0].0))
         check(physics.previewDrafts.count == 1 && physics.previewDrafts.first?.name == "Physics"
                 && physics.previewDrafts.first?.classroom == "A101", "single pasted row in preview")
+        let segmented = [1,3,5,7,10,12,14,16]
+        let weekLabels: [(String, [Int], ClosedRange<Int>?)] = [
+            ("Weeks 1 3", [1,3], nil),
+            ("Weeks 3 6 9 12", [3,6,9,12], nil),
+            ("第3周 第6周 第9周 第12周", [3,6,9,12], nil),
+            ("第1週・第3週・第5週", [1,3,5], nil),
+            ("제1,3,5주", [1,3,5], nil),
+            ("1주차 3주차 5주차", [1,3,5], nil),
+            ("Weeks 1 to 8 (odd)", [1,3,5,7], 1...8),
+            ("第1周至第8周（单周）", [1,3,5,7], 1...8),
+            ("第3週到第12週（雙週）", [4,6,8,10,12], 3...12),
+            ("第1週～第8週(奇数週)", [1,3,5,7], 1...8),
+            ("1〜8週（奇数週）", [1,3,5,7], 1...8),
+            ("1주차~8주차 (짝수 주)", [2,4,6,8], 1...8),
+            ("제1주~제8주(짝수주)", [2,4,6,8], 1...8),
+            ("Semaines 1 à 8 (impaires)", [1,3,5,7], 1...8),
+            ("Semanas pares 3 a 12", [4,6,8,10,12], 3...12),
+            ("1. - 8. haftalar (tek)", [1,3,5,7], 1...8),
+            ("Weeks 1–8 (odd), 9–16 (even)", segmented, nil)
+        ]
+        for (label, weeks, bounds) in weekLabels {
+            let selection = International.weekSelection(label)
+            let input = "Monday|08:00-09:35|Physics|Room A101|" + label
+            let parsed = await ScheduleImporter.parse(ExtractedDocument(plainText: input))
+            let draft = parsed.previewDrafts.first
+            check(selection?.weeks == weeks && selection?.range == bounds && parsed.previewDrafts.count == 1 &&
+                  draft?.weeks == weeks && draft?.weekRange == bounds && draft?.weekday == 1 &&
+                  draft?.name == "Physics" && draft?.classroom == "A101" && draft?.canCommit == true,
+                  "localized list or range matches editor and preview: " + label)
+        }
+        check(International.normalized("Room 1 3") == "教室:1 3" &&
+              International.normalized("Physics 1 to 3") == "Physics 1 to 3" &&
+              International.normalized("Week 13") == "第13周", "week delimiters respect non-week fields and single weeks")
+        check(WeeksParser.parse("第3周至第12周（单周）") == [3,5,7,9,11] &&
+              WeeksParser.printedRange(in: "第3週〜第12週（單週）") == 3...12,
+              "grid week endpoints remain a range even when both units are printed")
+        for label in ["Weeks 1 to 31", "Semanas 12 a 3", "제2주~제32주(짝수주)"] {
+            let input = "Monday|08:00-09:35|Physics|Room A101|" + label
+            let parsed = await ScheduleImporter.parse(ExtractedDocument(plainText: input))
+            check(International.weekSelection(label) == nil && parsed.previewDrafts.count == 1 &&
+                  parsed.previewDrafts.allSatisfy { !$0.canCommit && !$0.isIncluded },
+                  "invalid translated week range requires review: " + label)
+        }
+        for text in ["第3-12周(单周)", "3–12週(單週)", "Odd weeks 3-12", "第3-12週(奇数週)",
+                     "3–12주차(홀수주)", "Semaines impaires 3–12", "Semanas impares 3–12", "Tek haftalar 3–12"] {
+            let selected = International.weekSelection(text)
+            check(selected?.range == 3...12 && selected?.weeks == [3,5,7,9,11],
+                  "localized week editor: " + text)
+        }
+        let weekRows: [(String, Int, [Int], ClosedRange<Int>?)] = [
+            ("周一\t08:00-09:35\tPhysics\t教室 A101\t第3-12周(单周)", 1, [3,5,7,9,11], 3...12),
+            ("週二|08:00-09:35|Physics|課室 A101|1–8週(單週)、9–16週(雙週)", 2, segmented, nil),
+            ("Wednesday,08:00-09:35,Physics,Room A101,\"Weeks 3,6,9,12\"", 3, [3,6,9,12], nil),
+            ("木曜日|08:00-09:35|Physics|教室 A101|第1-8週(奇数週)", 4, [1,3,5,7], 1...8),
+            ("금요일|08:00-09:35|Physics|강의실 A101|1-8주차(짝수주)", 5, [2,4,6,8], 1...8),
+            ("Samedi|08:00-09:35|Physics|Salle A101|Semaines impaires 3–12", 6, [3,5,7,9,11], 3...12),
+            ("Domingo|08:00-09:35|Physics|Aula A101|Semanas pares 2–8", 7, [2,4,6,8], 2...8),
+            ("Pazartesi|08:00-09:35|Physics|Derslik A101|Tek haftalar 1–8", 1, [1,3,5,7], 1...8)
+        ]
+        let mixedWeeks = await ScheduleImporter.parse(ExtractedDocument(plainText: weekRows.map { $0.0 }.joined(separator: "\n")))
+        check(mixedWeeks.previewDrafts.count == weekRows.count, "multi-language pasted rows retain independent rules")
+        for (text, day, weeks, bounds) in weekRows {
+            check(mixedWeeks.previewDrafts.contains {
+                $0.name == "Physics" && $0.classroom == "A101" && $0.weekday == day &&
+                $0.startMinutes == 480 && $0.endMinutes == 575 && $0.weeks == weeks && $0.weekRange == bounds &&
+                $0.canCommit && $0.isIncluded
+            }, "mixed week fields: " + text)
+        }
+        let outOfRange = await ScheduleImporter.parse(ExtractedDocument(plainText: "周二|08:00-09:35|Physics|教室 A101|第31周"))
+        check(outOfRange.previewDrafts.count == 1 && outOfRange.previewDrafts.allSatisfy { !$0.canCommit && !$0.isIncluded },
+              "out-of-range pasted weeks must not become weekly")
+        let csv = """
+        Day,Time,Course,Room,Teacher,Weeks
+        Friday,08:00-09:35,Monetary Theory,Room A101,Teacher: Tutor A,Weeks 1,3,5
+        Friday,08:00-09:35,Monetary Theory,Room A101,Teacher: Tutor B,Weeks 1,3,5
+        Friday,08:00-09:35,Monetary Theory,Room A101,Teacher: Tutor B,Weeks 1,3,5
+        """
+        let parallel = await ScheduleImporter.parse(ExtractedDocument(plainText: csv))
+        check(parallel.drafts.count == 2 && Set(parallel.drafts.map(\.teacher)) == ["Tutor A", "Tutor B"] &&
+              parallel.drafts.allSatisfy { $0.weekday == 5 && $0.name == "Monetary Theory" &&
+                                           $0.classroom == "A101" && $0.weeks == [1,3,5] },
+              "CSV headers and unquoted weeks retain distinct teachers and discard true duplicates")
+        let headed = await ScheduleImporter.parse(ExtractedDocument(plainText:
+            "示例课表\nFriday|08:00-09:35|Monetary Theory|Room A101|Weeks 3-12 (odd)"))
+        check(headed.drafts.count == 1 && headed.drafts[0].name == "Monetary Theory" &&
+              headed.drafts[0].weekday == 5 && headed.drafts[0].weekRange == 3...12 &&
+              headed.drafts[0].weeks == [3,5,7,9,11], "header and parenthesized English parity")
+        check(WeeksParser.parse("1-8单周,9-16双周") == segmented &&
+              WeeksParser.parse("1-6周(每周)、7-12周(单周)") == [1,2,3,4,5,6,7,9,11] &&
+              WeeksParser.customSelection("1-8单周;9-16双周")?.weeks == segmented &&
+              WeeksParser.customSelection("1-8单周,12,14,16")?.weeks == [1,3,5,7,12,14,16] &&
+              WeeksParser.customSelection("1-8单周,9-36双周") == nil, "each recurrence clause filters its own interval")
+        check(WeekdayName.detect(in: "Friday Monetary Theory") == 5 &&
+              WeekdayName.detect(in: "Sunday Friends") == 7 && WeekdayName.detect(in: "Monetary Theory") == nil &&
+              WeekdayName.detect(in: "明天 2026/12/26") == 6 && WeekdayName.detect(in: "今天 2026-12-26") == 6,
+              "weekday headers use the printed date and full day words")
         for line in ["Monday 08:00-09:40 Physics A101", "Monday 09:40-08:00 Physics Room A101",
                      "Monday 08:00-09:40 Room A101", "NotMonday 08:00-09:40 Physics Room A101",
                      "Monday 08:00-09:40 Physics Teacher: Smith Room A101",
@@ -277,6 +407,57 @@ enum LiveOCRCandidateTests {
               WeeksParser.parse("单周实验室").isEmpty && WeeksParser.parse("双周@2209").isEmpty,
               "parity labels respect explicit bounds without treating course or room text as labels")
 
+        // Synthetic labels exercise the real importer without storing a user's timetable.
+        let printedGrid = [
+            token("周日", 0.28, 0.08), token("周一", 0.53, 0.08), token("周二", 0.78, 0.08),
+            token("第1-2节", 0.08, 0.26), token("08:00–09:35", 0.08, 0.30),
+            token("第3-4节", 0.08, 0.60), token("10:00–11:35", 0.08, 0.64),
+            token("基础工程", 0.28, 0.23), token("A101", 0.28, 0.26),
+            token("1-16周", 0.28, 0.30), token("（单周）", 0.28, 0.33),
+            token("基础工程", 0.53, 0.23), token("A101", 0.53, 0.26), token("1–16週（雙週）", 0.53, 0.31),
+            token("高等数学", 0.78, 0.23), token("B105", 0.78, 0.26), token("3–12周 (单)", 0.78, 0.31),
+            token("基础工程", 0.53, 0.57), token("A101", 0.53, 0.60), token("第3,6,9,12周", 0.53, 0.65),
+        ]
+        let bounded = await ScheduleImporter.parse(ExtractedDocument(items: printedGrid)).previewDrafts
+        check(bounded.count == 4 && bounded.allSatisfy { $0.canCommit } &&
+              bounded.contains { $0.weekday == 7 && $0.weekRange == 1...16 && $0.weeks == [1,3,5,7,9,11,13,15] &&
+                  $0.startPeriod == 1 && $0.endPeriod == 2 && $0.startMinutes == 480 && $0.endMinutes == 575 } &&
+              bounded.contains { $0.weekday == 1 && $0.startPeriod == 1 && $0.weeks == [2,4,6,8,10,12,14,16] } &&
+              bounded.contains { $0.weekday == 2 && $0.weekRange == 3...12 && $0.weeks == [3,5,7,9,11] } &&
+              bounded.contains { $0.weekday == 1 && $0.startPeriod == 3 && $0.weeks == [3,6,9,12] && $0.weekRange == nil },
+              "Sunday first, wrapped parity, printed times and disjoint weeks stay in their own cells")
+        check(WeeksParser.parse("第 1 至 8 周（单周）") == [1,3,5,7] &&
+              WeeksParser.parse("３ – １２週（單週）") == [3,5,7,9,11] &&
+              WeeksParser.parse("1-16周（每周）") == Array(1...16) &&
+              WeeksParser.parse("第1，3，5周") == [1,3,5] &&
+              WeeksParser.parse("第2、4、6周") == [2,4,6] &&
+              WeeksParser.parse("（第3,6,9,12周）") == [3,6,9,12],
+              "numeric and traditional week labels preserve the printed range or exact list")
+        check(WeeksParser.customSelection("1-8,10-12")?.weeks == Array(1...8) + [10,11,12] &&
+              WeeksParser.customSelection("1 3")?.weeks == [1,3] &&
+              WeeksParser.customSelection("第2周 第4周 第6周")?.weeks == [2,4,6] &&
+              WeeksParser.customSelection("３ ６\n９ １２")?.weeks == [3,6,9,12] &&
+              WeeksParser.customSelection("1 - 8 10-12")?.weeks == Array(1...8) + [10,11,12] &&
+              WeeksParser.customSelection("3 - 12 (单周)")?.weeks == [3,5,7,9,11] &&
+              WeeksParser.customSelection("单周")?.range == 1...20 &&
+              WeeksParser.customSelection("雙週")?.range == 1...20 &&
+              WeeksParser.customSelection("3,6,9,12")?.range == nil &&
+              WeeksParser.customSelection("3-12")?.range == 3...12 &&
+              WeeksParser.customSelection("")?.weeks == [] &&
+              ["0", "31", "1-40", "11-3", "2,0", "1,", "1-8(单", "3-12双)", "oops"].allSatisfy { WeeksParser.customSelection($0) == nil },
+              "the week editor rejects invalid values instead of saving weekly attendance")
+        var unspecified = [draft("基础物理")]
+        ScheduleImporter.applyWeekScope(.oddWeeks, detectedWeek: nil, to: &unspecified, overwriteExplicit: true)
+        let unboundedWeeks = WeeksParser.selectionRange(unspecified[0].weeks, printed: unspecified[0].weekRange)
+        check(unboundedWeeks == 1...20 && WeeksParser.alternating(odd: false, in: unboundedWeeks).last == 20,
+              "switching an unbounded odd-week schedule to even weeks retains week twenty")
+        var boundedDrafts = [draft("电路分析", weeks: [3,5,7,9,11])]
+        boundedDrafts[0].weekRange = 3...12
+        ScheduleImporter.applyWeekScope(.evenWeeks, detectedWeek: nil, to: &boundedDrafts, overwriteExplicit: true)
+        check(boundedDrafts[0].weeks == [4,6,8,10,12], "switch to even weeks includes the printed upper bound")
+        ScheduleImporter.applyWeekScope(.oddWeeks, detectedWeek: nil, to: &boundedDrafts, overwriteExplicit: true)
+        check(boundedDrafts[0].weeks == [3,5,7,9,11], "switch back to odd weeks retains the lower bound")
+
         let fallbackCards = await ScheduleImporter.parse(ExtractedDocument(items: items, printedCards: printedCards))
         check(fallbackCards.printedCardCount == 7 && fallbackCards.drafts.count == 3 &&
               fallbackCards.hasUnlabeledGridCells && fallbackCards.requiresWeekChoice &&
@@ -393,6 +574,44 @@ enum LiveOCRCandidateTests {
               && importedDays.contains { $0.weekday == 2 && $0.weeks == [1,2] }
               && importedDays.contains { $0.weekday == 4 && $0.weeks == [1] },
               "weekly calendar recurrence handles multiple weekdays and timezone crossing midnight")
+        let exceptions = """
+        BEGIN:VCALENDAR
+        BEGIN:VEVENT
+        UID:lesson
+        RECURRENCE-ID:20260309T080000
+        STATUS:CANCELLED
+        END:VEVENT
+        BEGIN:VEVENT
+        UID:lesson
+        SUMMARY:Physics
+        LOCATION:A101
+        DTSTART:20260302T080000
+        DTEND:20260302T093500
+        RRULE:FREQ=WEEKLY;UNTIL=20260323
+        END:VEVENT
+        BEGIN:VEVENT
+        UID:lesson
+        RECURRENCE-ID:20260316T080000
+        DTSTART:20260317T100000
+        DTEND:20260317T113500
+        END:VEVENT
+        BEGIN:VEVENT
+        UID:other-course
+        SUMMARY:Literature
+        DTSTART:20260302T080000
+        DTEND:20260302T093500
+        RRULE:FREQ=WEEKLY;COUNT=4
+        END:VEVENT
+        END:VCALENDAR
+        """
+        let march = campus.date(from: DateComponents(year: 2026, month: 3, day: 2))!
+        let moved = ICSParser.parse(exceptions, calendar: campus, semesterStart: march)
+        check(moved.count == 3 &&
+              moved.contains { $0.name == "Physics" && $0.weekday == 1 && $0.weeks == [1,4] } &&
+              moved.contains { $0.name == "Physics" && $0.weekday == 2 && $0.weeks == [3] && $0.startMinutes == 600 &&
+                               $0.endMinutes == 695 && $0.classroom == "A101" } &&
+              moved.contains { $0.name == "Literature" && $0.weeks == [1,2,3,4] },
+              "calendar overrides cancel or move only the original UID and date")
 
         // These positioned text tokens were captured from Apple Vision
         // using generated schedules, not manually idealized bounding boxes.

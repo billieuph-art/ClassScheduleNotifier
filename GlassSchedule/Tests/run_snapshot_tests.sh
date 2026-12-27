@@ -4,7 +4,7 @@ cd "$(dirname "$0")/.."
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 sources=(Shared/Core/{Language,ScheduleCore,Color+Hex}.swift iOS/Models/Course.swift iOS/Import/CourseImportStore.swift
-  iOS/Import/{International,CourseDraft,OCRDocument,OCRCleanup,HeuristicParsers,LayoutParsers,HorizontalGridParser,ScheduleImporter,TextExtractor}.swift
+  iOS/Import/{International,CourseDraft,OCRDocument,OCRCleanup,HeuristicParsers,LayoutParsers,HorizontalGridParser,ScheduleImporter,TextExtractor,PrintedTimetable}.swift
   Tests/{LiveOCRTestSupport,SnapshotTests}.swift)
 fixture="$PWD/Tests/Fixtures/week-cards.png"
 flags=(-D IMAGE_TEST -D SNAPSHOT_TEST -whole-module-optimization -swift-version 5 -o "$tmp/snapshot")

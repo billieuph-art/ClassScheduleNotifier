@@ -1146,30 +1146,57 @@ enum ICSParser {
         var merged: [String: CourseDraft] = [:]
         var order: [String] = []
 
-        for block in input.components(separatedBy: "BEGIN:VEVENT").dropFirst() {
-            let lines = block.components(separatedBy: "END:VEVENT")[0]
+        // Calendar exports may put an exception before its recurring event.
+        // Match the original timestamp within its UID, never by title or weekday.
+        let events = input.components(separatedBy: "BEGIN:VEVENT").dropFirst().map { block in
+            block.components(separatedBy: "END:VEVENT")[0]
                 .components(separatedBy: "\n").compactMap(Property.init)
+        }
+        var masters: [String: [Property]] = [:]
+        var overrides: [String: [Property]] = [:]
+        for lines in events {
+            guard let uid = lines.first(where: { $0.name == "UID" })?.value, !uid.isEmpty else { continue }
+            if let original = lines.first(where: { $0.name == "RECURRENCE-ID" }) {
+                if original.parameters["RANGE"] == nil {
+                    overrides[uid, default: []].append(original)
+                }
+            } else {
+                masters[uid] = lines
+            }
+        }
+
+        for lines in events {
             func field(_ key: String) -> Property? { lines.first { $0.name == key } }
+            let uid = field("UID")?.value ?? ""
+            let original = field("RECURRENCE-ID")
+            let master = original == nil ? nil : masters[uid]
+            if let original {
+                guard master != nil, original.parameters["RANGE"] == nil,
+                      date(original, fallback: calendar.timeZone) != nil else { continue }
+            }
             guard field("STATUS")?.value.uppercased() != "CANCELLED",
-                  field("RECURRENCE-ID") == nil,
-                  let summary = field("SUMMARY")?.value, let startField = field("DTSTART"),
+                  let summary = field("SUMMARY")?.value ?? master?.first(where: { $0.name == "SUMMARY" })?.value,
+                  let startField = field("DTSTART"),
                   let start = date(startField, fallback: calendar.timeZone),
                   let endField = field("DTEND"),
                   let end = date(endField, fallback: start.zone),
                   end.value > start.value else { continue }
 
-            let room = unescape(field("LOCATION")?.value ?? "")
+            let room = unescape(field("LOCATION")?.value ?? master?.first(where: { $0.name == "LOCATION" })?.value ?? "")
             let name = unescape(summary)
             var recurrenceCalendar = calendar
             recurrenceCalendar.timeZone = start.zone
-            let exceptions = Set(lines.filter { $0.name == "EXDATE" }.flatMap { item in
+            var exceptions = Set(lines.filter { $0.name == "EXDATE" }.flatMap { item in
                 item.value.split(separator: ",").compactMap {
                     date(Property(name: item.name, value: String($0), parameters: item.parameters), fallback: start.zone)?.value
                 }
             })
 
             let eventStarts: [Date]
-            if let rule = field("RRULE")?.value {
+            if original == nil, let rule = field("RRULE")?.value {
+                for exception in overrides[uid] ?? [] {
+                    if let stamp = date(exception, fallback: start.zone) { exceptions.insert(stamp.value) }
+                }
                 eventStarts = weeklyStarts(start.value, rule: rule, calendar: recurrenceCalendar)
             } else {
                 eventStarts = [start.value]
@@ -1239,8 +1266,9 @@ enum ICSParser {
         let interval = fields["INTERVAL"].map { Int($0) ?? 0 } ?? 1
         let limit = fields["COUNT"].map { Int($0) ?? 0 } ?? 240
         guard (1...52).contains(interval), limit > 0 else { return [] }
-        let until = fields["UNTIL"].flatMap {
-            date(Property(name: "UNTIL", value: $0, parameters: [:]), fallback: calendar.timeZone)?.value
+        let until = fields["UNTIL"].flatMap { raw in
+            let inclusive = raw.count == 8 && raw.allSatisfy(\.isNumber) ? raw + "T235959" : raw
+            return date(Property(name: "UNTIL", value: inclusive, parameters: [:]), fallback: calendar.timeZone)?.value
         }
         if fields["UNTIL"] != nil, until == nil { return [] }
         let weekdayCode: [String: Int] = ["SU": 1, "MO": 2, "TU": 3, "WE": 4, "TH": 5, "FR": 6, "SA": 7]

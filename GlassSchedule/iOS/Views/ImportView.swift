@@ -3,6 +3,8 @@ import SwiftData
 import SwiftUI
 
 struct ImportView: View {
+    let feedback: AdditionFeedback
+    let returnFrame: CGRect?
     @Namespace private var motion
     @Environment(\.accessibilityReduceMotion) private var reduce
     @Environment(\.dismiss) private var dismiss
@@ -23,11 +25,19 @@ struct ImportView: View {
     @State private var expandedDrafts: Set<CourseDraft.ID> = []
     @State private var major = SharedSettings.defaultMajor
     @State private var replaceExisting = false
-    @State private var weekScope: ImportWeekScope = .everyWeek
+    // A per-course correction is no longer a global rule. A separate picker
+    // value also lets the user explicitly reapply the last global rule.
+    @State private var weekScope: ImportWeekScope? = .everyWeek
     @State private var manualWeek: Int?
     private var selectedWeek: Int? { outcome?.detectedTeachingWeek ?? manualWeek }
     private var needsWeek: Bool { weekScope == .screenshotWeek && selectedWeek == nil }
     @State private var showSaveReviewAlert = false
+    @State private var saved = false
+
+    private var canSave: Bool {
+        !saved && !needsWeek && !drafts.contains { $0.isIncluded && $0.invalidWeekInput != nil }
+            && drafts.contains { $0.isIncluded && $0.canCommit }
+    }
 
     var body: some View {
         NavigationStack {
@@ -41,16 +51,19 @@ struct ImportView: View {
             .clipped()
             .animation(reduce ? .easeOut(duration: 0.14) : .smooth(duration: 0.36), value: outcome != nil)
             .background(GlassBackground())
+            .background(feedback.anchor)
             .navigationTitle(outcome == nil ? L.t("导入课程表") : L.t("确认课程"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(L.t("关闭"), systemImage: "xmark", role: .close) { dismiss() }
+                    Button(L.t("关闭"), systemImage: "xmark", role: .close) { ClassioTouch.action(); dismiss() }
+                        .accessibilityIdentifier("cancelImport")
                 }
                 if outcome != nil {
                     ToolbarItem(placement: .confirmationAction) {
                         Button(L.t("保存"), systemImage: "checkmark", role: .confirm) { requestSave() }
-                            .disabled(needsWeek || !drafts.contains { $0.isIncluded && $0.canCommit })
+                            .accessibilityIdentifier("saveImport")
+                            .disabled(!canSave)
                     }
                 }
             }
@@ -69,6 +82,7 @@ struct ImportView: View {
             }
             .onChange(of: photoItem) { _, item in
                 guard let item else { return }
+                ClassioTouch.selection()
                 run {
                     guard let data = try await item.loadTransferable(type: Data.self), let image = UIImage(data: data) else {
                         throw ImportError.unreadable
@@ -102,10 +116,10 @@ struct ImportView: View {
                         PhotosPicker(selection: $photoItem, matching: .images, preferredItemEncoding: .current) {
                             sourceRow("photo.on.rectangle.angled", L.t("从截图导入"), L.t("教务系统、App 里的课表截图"))
                         }
-                        Button { showFileImporter = true } label: {
+                        Button { ClassioTouch.action(); showFileImporter = true } label: {
                             sourceRow("doc.richtext", L.t("从文件导入"), L.t("PDF、图片、ICS 日历、CSV、TXT、HTML"))
                         }
-                        Button { showPaste = true } label: {
+                        Button { ClassioTouch.action(); showPaste = true } label: {
                             sourceRow("doc.on.clipboard", L.t("粘贴文字"), L.t("从网页或聊天里复制的课表文字"))
                         }
                         .accessibilityIdentifier("pasteTable")
@@ -126,7 +140,6 @@ struct ImportView: View {
                     .glassEffect(.regular, in: .rect(cornerRadius: 24))
                 }
 
-                versionLabel
                 Label(intelligenceCaption, systemImage: AIScheduleExtractor.isAvailable ? "apple.intelligence" : "text.viewfinder")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
@@ -143,13 +156,6 @@ struct ImportView: View {
         }
     }
 
-    @ViewBuilder private var versionLabel: some View {
-        if let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String,
-           let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String {
-            Text("Classio \(version) · Build \(build)").font(.caption).foregroundStyle(.secondary)
-        }
-    }
-
     private var processingTitle: String {
         if AIScheduleExtractor.isAvailable && SharedSettings.useAppleIntelligence {
             return L.t("正在识别课程表…")
@@ -159,7 +165,7 @@ struct ImportView: View {
 
     private var intelligenceCaption: String {
         if AIScheduleExtractor.isAvailable {
-            return L.t("可用 Apple 智能辅助；超星网格也会优先用本地规则。")
+            return L.t("可用 Apple 智能辅助")
         }
         return L.t("此机型无 Apple 智能，将使用本机 Vision OCR + 本地规则识别（可正常导入截图）。")
     }
@@ -189,10 +195,11 @@ struct ImportView: View {
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
-                        Button(L.t("取消"), systemImage: "xmark", role: .cancel) { showPaste = false }
+                        Button(L.t("取消"), systemImage: "xmark", role: .cancel) { ClassioTouch.action(); showPaste = false }
                     }
                     ToolbarItem(placement: .confirmationAction) {
                         Button(L.t("识别"), role: .confirm) {
+                            ClassioTouch.action()
                             submittedText = pastedText
                             showPaste = false
                         }
@@ -223,20 +230,24 @@ struct ImportView: View {
                 if !drafts.isEmpty && drafts.allSatisfy({ $0.teacher.isEmpty }) {
                     Text(L.t("未识别到教师姓名，已留空。可以稍后补充。")).font(.caption).foregroundStyle(.secondary)
                 }
-                TextField(L.t("专业（资料归档文件夹）"), text: $major)
+                missingDetailsSelection
+                TextField(L.t("专业（资料归档文件夹）"), text: $major.displayedMajor)
 
-                Picker(L.t("周次归属"), selection: $weekScope) {
+                Picker(L.t("周次归属"), selection: $weekScope.tactile()) {
+                    if weekScope == nil {
+                        Text(L.t("逐门设置")).tag(nil as ImportWeekScope?)
+                    }
                     ForEach(ImportWeekScope.allCases) { scope in
                         if scope != .autoDetected || outcome?.requiresWeekChoice != true {
                             Text(scope == .screenshotWeek && outcome?.detectedTeachingWeek == nil
-                                 ? L.t("指定一周") : scope.title(detectedWeek: selectedWeek)).tag(scope)
+                                 ? L.t("指定一周") : scope.title(detectedWeek: selectedWeek)).tag(Optional(scope))
                         }
                     }
                 }
                 .onChange(of: weekScope) { _, _ in updateWeeks() }
 
                 if weekScope == .screenshotWeek && outcome?.detectedTeachingWeek == nil {
-                    Picker(L.t("教学周"), selection: $manualWeek) {
+                    Picker(L.t("教学周"), selection: $manualWeek.tactile()) {
                         Text(L.t("请选择")).tag(nil as Int?)
                         ForEach(1...30, id: \.self) { week in
                             Text(L.t("第 {0} 周", week)).tag(Optional(week))
@@ -245,14 +256,13 @@ struct ImportView: View {
                     .onChange(of: manualWeek) { _, _ in updateWeeks() }
                 }
 
-                Toggle(L.t("替换现有课表（{0} 门）", existing.count), isOn: $replaceExisting)
+                Toggle(L.t("替换现有课表（{0} 门）", existing.count), isOn: $replaceExisting.tactile())
             } footer: {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(weekScopeFooter)
                     if !replaceExisting && !existing.isEmpty {
                         Text(L.t("合并时保留已有周次。原来每周都上的课程仍为每周。"))
                     }
-                    versionLabel
                 }
             }
 
@@ -280,14 +290,17 @@ struct ImportView: View {
                                 }
                                 .swipeActions {
                                     Button(L.t("删除"), systemImage: "trash", role: .destructive) {
+                                        ClassioTouch.action()
                                         expandedDrafts.remove(id)
                                         drafts.removeAll { $0.id == id }
                                     }
                                 }
                                 // Inserting a separate row keeps the summary still while the fields open.
                                 if expandedDrafts.contains(id) {
-                                    DraftFields(draft: $draft)
-                                        .transition(.opacity)
+                                    DraftFields(draft: $draft, source: outcome?.drafts ?? []) {
+                                        if weekScope != nil, !needsWeek { weekScope = nil }
+                                    }
+                                    .transition(.opacity)
                                 }
                             }
                         }
@@ -297,6 +310,7 @@ struct ImportView: View {
 
             Section {
                 Button(L.t("重新选择"), systemImage: "arrow.counterclockwise") {
+                    ClassioTouch.action()
                     outcome = nil
                     expandedDrafts.removeAll()
                     drafts = []
@@ -305,6 +319,41 @@ struct ImportView: View {
             }
         }
         .scrollContentBackground(.hidden)
+    }
+
+    // Some schools print only subjects and time slots. Let the student
+    // opt in to those rows together without accepting other OCR warnings.
+    @ViewBuilder
+    private var missingDetailsSelection: some View {
+        let eligible = drafts.filter {
+            $0.classroom.isEmpty && $0.teacher.isEmpty && $0.canCommit &&
+            !OCRCleanup.looksLikeMergedCourses($0.name)
+        }
+        if eligible.count > 1 {
+            let allSelected = eligible.allSatisfy(\.isIncluded)
+            Button {
+                ClassioTouch.selection()
+                let ids = Set(eligible.map(\.id))
+                var updated = drafts
+                for i in updated.indices where ids.contains(updated[i].id) {
+                    updated[i].isIncluded = !allSelected
+                }
+                withAnimation(reduce ? .easeOut(duration: 0.14) : .smooth(duration: 0.24)) {
+                    drafts = updated
+                }
+            } label: {
+                Label(allSelected
+                      ? L.t("取消勾选缺少教室和教师的课程（{0}）", eligible.count)
+                      : L.t("勾选缺少教室和教师的课程（{0}）", eligible.count),
+                      systemImage: allSelected ? "minus.circle" : "checkmark.circle")
+                    .font(.subheadline)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .contentShape(.rect)
+            }
+            .accessibilityIdentifier("toggleMissingDetails")
+        }
     }
 
     private var reviewHints: [String] {
@@ -337,10 +386,13 @@ struct ImportView: View {
     }
 
     private func updateWeeks() {
+        guard let weekScope else { return }
         if weekScope == .autoDetected, let original = outcome?.drafts {
             for i in drafts.indices {
                 if let match = original.first(where: { $0.id == drafts[i].id }) {
                     drafts[i].weeks = match.weeks
+                    drafts[i].weekRange = match.weekRange
+                    drafts[i].invalidWeekInput = match.invalidWeekInput
                 }
             }
         } else {
@@ -352,6 +404,8 @@ struct ImportView: View {
     private var weekScopeFooter: String {
         let week = selectedWeek
         switch weekScope {
+        case nil:
+            return L.t("每门课按各自的周次保存。")
         case .autoDetected:
             return L.t("默认保留截图里每门课自己的周次（含「单周」「双周」）。若识别有误，可改选手动选项整表覆盖，或点「修改」逐门调整。")
         case .screenshotWeek:
@@ -383,7 +437,8 @@ struct ImportView: View {
                     manualWeek = nil
                     drafts = result.previewDrafts
                     outcome = result
-                    weekScope = result.initialWeekScope
+                    let needsCorrection = result.drafts.contains { $0.invalidWeekInput != nil }
+                    weekScope = needsCorrection && !result.requiresWeekChoice ? nil : result.initialWeekScope
                     // 已有课表时默认合并，避免冲掉另一半单/双周
                     replaceExisting = existing.isEmpty
                 }
@@ -397,6 +452,7 @@ struct ImportView: View {
         let included = drafts.filter { $0.isIncluded }
         let incomplete = included.filter { !$0.canCommit || $0.needsReview }
         if !incomplete.isEmpty || outcome?.hasUnlabeledGridCells == true {
+            ClassioTouch.action()
             showSaveReviewAlert = true
         } else {
             save()
@@ -404,6 +460,8 @@ struct ImportView: View {
     }
 
     private func save() {
+        guard canSave else { return }
+        feedback.prepare()
         // 关闭/取消不会走到这里；仅确认保存才写入。无节次/时间的项即使勾选也不写入。
         let majorName = major.trimmingCharacters(in: .whitespaces)
         do {
@@ -413,8 +471,8 @@ struct ImportView: View {
             return
         }
         if !majorName.isEmpty { SharedSettings.defaults.set(majorName, forKey: SharedSettings.Key.defaultMajor) }
-        Task { await AppCoordinator.shared.refreshAll() }
-        dismiss()
+        saved = true
+        feedback.committed(to: returnFrame, dismiss: dismiss)
     }
 }
 
@@ -428,14 +486,20 @@ private struct DraftRow: View {
     var body: some View {
         HStack {
             Button {
+                ClassioTouch.selection()
                 withAnimation(.easeOut(duration: 0.18)) { draft.isIncluded.toggle() }
             } label: {
                 Image(systemName: draft.isIncluded ? "checkmark.circle.fill" : "circle")
                     .font(.title3)
                     .contentTransition(reduce ? .opacity : .symbolEffect(.replace))
                     .foregroundStyle(draft.isIncluded ? Color.accentColor : .secondary)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(.rect)
             }
             .buttonStyle(.plain)
+            .accessibilityIdentifier("includeDraft")
+            .accessibilityLabel(L.t("导入「{0}」", draft.name))
+            .accessibilityAddTraits(draft.isIncluded ? .isSelected : [])
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
                     Text(draft.name).font(.headline)
@@ -448,55 +512,88 @@ private struct DraftRow: View {
                 Text("\(draft.periodText) · \(draft.timeText) · \(draft.classroom.isEmpty ? L.t("未设置教室") : draft.classroom)"
                      + (draft.teacher.isEmpty ? "" : " · \(draft.teacher)"))
                     .font(.caption).foregroundStyle(.secondary)
-                Text(needsWeek ? L.t("教学周待选") : draft.weeks.isEmpty ? L.t("每周") : draft.weeks.map(String.init).joined(separator:", ")).font(.caption2).foregroundStyle(.tertiary)
+                WeekSelectionSummary(text: needsWeek ? L.t("教学周待选") : draft.weeksText,
+                                     invalid: draft.invalidWeekInput != nil)
+                    .font(.caption)
+                    .accessibilityIdentifier("draftWeeks")
             }
             Spacer()
             Button(expanded ? L.t("完成") : L.t("修改")) {
+                ClassioTouch.action()
                 withAnimation(reduce ? .easeOut(duration: 0.14) : .smooth(duration: 0.30)) { toggle() }
             }
             .buttonStyle(.glass)
             .controlSize(.small)
+            .accessibilityIdentifier("editDraft")
         }
-        .opacity(draft.isIncluded ? 1 : 0.5)
+        .opacity(draft.isIncluded || expanded || draft.invalidWeekInput != nil ? 1 : 0.5)
     }
 }
 
 private struct DraftFields: View {
     @Binding var draft: CourseDraft
-    @State private var weekInput: String?
+    let source: [CourseDraft]
+    let onEditWeeks: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             TextField(L.t("课程名称"), text: $draft.name)
             TextField(L.t("教室"), text: $draft.classroom)
             TextField(L.t("教师"), text: $draft.teacher)
-            Picker(L.t("星期"), selection: $draft.weekday) {
+            Picker(L.t("星期"), selection: $draft.weekday.tactile()) {
                 ForEach(1...7, id: \.self) { Text(L.day($0)).tag($0) }
             }
             let lastPeriod = max(SharedSettings.periodSlots.last?.index ?? 1, draft.startPeriod, draft.endPeriod)
-            Stepper(L.t("开始：第{0}节", max(draft.startPeriod, 1)), value: Binding(
-                get: { max(draft.startPeriod, 1) },
-                set: { draft.startPeriod = $0; recomputeTimes() }
-            ), in: 1...lastPeriod)
-            Stepper(L.t("结束：第{0}节", max(draft.endPeriod, draft.startPeriod, 1)), value: Binding(
-                get: { max(draft.endPeriod, draft.startPeriod, 1) },
-                set: { draft.endPeriod = $0; recomputeTimes() }
-            ), in: max(draft.startPeriod, 1)...lastPeriod)
-            TextField(L.t("周次（如 13 或 1,3,5，留空为每周）"), text: Binding(
-                get: { weekInput ?? draft.weeks.map(String.init).joined(separator: ",") },
-                set: { weekInput = $0; draft.weeks = WeeksParser.parse($0) }
-            ))
-            .onChange(of: draft.weeks) { _, weeks in
-                if let weekInput, WeeksParser.parse(weekInput) != weeks { self.weekInput = nil }
+            VStack(spacing: 14) {
+                PeriodAdjustment(title: draft.startPeriod > 0 ? L.t("开始：第{0}节", draft.startPeriod) : L.t("不设节次"),
+                                 identifier: "startPeriod", value: draft.startPeriod, limits: 0...lastPeriod) { value in
+                    setPeriods(first: value, last: value == 0 ? 0 : max(draft.endPeriod, value))
+                }
+                if draft.startPeriod > 0 {
+                    PeriodAdjustment(title: L.t("结束：第{0}节", draft.endPeriod),
+                                     identifier: "endPeriod", value: draft.endPeriod,
+                                     limits: draft.startPeriod...lastPeriod) { value in
+                        setPeriods(first: draft.startPeriod, last: value)
+                    }
+                }
             }
+            .padding(.vertical, 8)
+            DatePicker(L.t("上课时间"), selection: clock(start: true).tactile(), displayedComponents: .hourAndMinute)
+            DatePicker(L.t("下课时间"), selection: clock(start: false).tactile(), displayedComponents: .hourAndMinute)
+            if !draft.hasClockTime {
+                Text(L.t("下课时间须晚于上课时间。")).font(.footnote).foregroundStyle(.red)
+            }
+            Divider().padding(.vertical, 6)
+            WeekSelectionEditor(weeks: $draft.weeks, bounds: $draft.weekRange,
+                                invalidInput: $draft.invalidWeekInput, onEdit: onEditWeeks)
         }
-        .opacity(draft.isIncluded ? 1 : 0.5)
     }
 
-    private func recomputeTimes() {
+    private func clock(start: Bool) -> Binding<Date> {
+        Binding(get: {
+            SemesterCalendar.date(on: .now, minutes: start ? draft.startMinutes : draft.endMinutes)
+        }, set: { date in
+            let parts = SemesterCalendar.calendar.dateComponents([.hour, .minute], from: date)
+            let value = (parts.hour ?? 0) * 60 + (parts.minute ?? 0)
+            if start { draft.startMinutes = value } else { draft.endMinutes = value }
+            draft.estimatedTime = false
+        })
+    }
+
+    private func setPeriods(first: Int, last: Int) {
         let slots = SharedSettings.periodSlots
-        if draft.endPeriod < draft.startPeriod { draft.endPeriod = draft.startPeriod }
-        if let s = PeriodTable.slot(draft.startPeriod, in: slots) { draft.startMinutes = s.startMinutes }
-        if let e = PeriodTable.slot(draft.endPeriod, in: slots) { draft.endMinutes = e.endMinutes }
+        if first > 0, first != draft.startPeriod {
+            let starts = Set(source.filter { $0.startPeriod == first && $0.hasClockTime }.map(\.startMinutes))
+            if starts.count == 1, let start = starts.first { draft.startMinutes = start }
+            else if let slot = PeriodTable.slot(first, in: slots) { draft.startMinutes = slot.startMinutes }
+        }
+        if last > 0, last != draft.endPeriod {
+            let ends = Set(source.filter { $0.endPeriod == last && $0.hasClockTime }.map(\.endMinutes))
+            if ends.count == 1, let end = ends.first { draft.endMinutes = end }
+            else if let slot = PeriodTable.slot(last, in: slots) { draft.endMinutes = slot.endMinutes }
+        }
+        draft.startPeriod = first
+        draft.endPeriod = last
+        draft.estimatedTime = false
     }
 }

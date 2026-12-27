@@ -15,7 +15,7 @@ struct ClassioPrivacyView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                Text("Classio 2.0 · 2026-12-20")
+                Text("Classio \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "") · 2026-12-20")
                     .font(.footnote).foregroundStyle(.secondary)
                 ForEach(sections.indices, id: \.self) { index in
                     VStack(alignment: .leading, spacing: 6) {

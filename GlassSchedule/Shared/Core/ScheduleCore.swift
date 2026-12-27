@@ -42,6 +42,24 @@ enum PeriodTable {
         slots.first { $0.index == period }
     }
 
+    /// Never replace just one endpoint when a timetable has more periods
+    /// than the device's bell schedule, or when a custom slot is invalid.
+    static func interval(from first: Int, through last: Int, in slots: [PeriodSlot]) -> (start: Int, end: Int)? {
+        guard first > 0, last >= first,
+              let a = slot(first, in: slots), let b = slot(last, in: slots),
+              a.startMinutes >= 0, a.endMinutes > a.startMinutes, b.endMinutes > b.startMinutes,
+              b.endMinutes < 1440, first == last || a.endMinutes <= b.startMinutes else { return nil }
+        return (a.startMinutes, b.endMinutes)
+    }
+
+    static func initialInterval(in slots: [PeriodSlot]) -> (first: Int, last: Int, start: Int, end: Int) {
+        if let pair = interval(from: 1, through: 2, in: slots) { return (1, 2, pair.start, pair.end) }
+        if let first = slots.first, let pair = interval(from: first.index, through: first.index, in: slots) {
+            return (first.index, first.index, pair.start, pair.end)
+        }
+        return (0, 0, 480, 575)
+    }
+
     /// 把开始/结束时间映射回最接近的节次。
     static func periods(startMinutes: Int, endMinutes: Int, in slots: [PeriodSlot]) -> (Int, Int)? {
         guard !slots.isEmpty else { return nil }
@@ -84,11 +102,12 @@ enum TimeFormat {
     /// 支持 "8:00"、"08：00"、"0800" 等写法。
     static func minutes(from text: String) -> Int? {
         let cleaned = text.replacingOccurrences(of: "：", with: ":").trimmingCharacters(in: .whitespaces)
-        let parts = cleaned.split(separator: ":")
+        let parts = cleaned.split(separator: ":", omittingEmptySubsequences: false)
+        guard parts.allSatisfy({ !$0.isEmpty && $0.allSatisfy(\.isNumber) }) else { return nil }
         if parts.count == 2, let h = Int(parts[0]), let m = Int(parts[1]), (0..<24).contains(h), (0..<60).contains(m) {
             return h * 60 + m
         }
-        if cleaned.count == 4, let value = Int(cleaned), value / 100 < 24, value % 100 < 60 {
+        if cleaned.count == 4, let value = Int(cleaned), value >= 0, value / 100 < 24, value % 100 < 60 {
             return (value / 100) * 60 + value % 100
         }
         return nil
@@ -119,17 +138,22 @@ enum WeekdayName {
         }
         if trimmed.contains("明天") {
             if let date = Self.dateInHeader(trimmed) {
-                return SemesterCalendar.weekday(of: date.addingTimeInterval(86_400))
+                // The printed date already belongs to the "tomorrow" column.
+                return SemesterCalendar.weekday(of: date)
             }
-            return SemesterCalendar.weekday(of: Date.now.addingTimeInterval(86_400))
+            return SemesterCalendar.weekday(of: SemesterCalendar.nextDay(after: .now))
         }
         for (i, n) in names.enumerated() {
             for prefix in ["周", "星期", "礼拜"] where trimmed.contains(prefix + n) { return i + 1 }
         }
         if trimmed.contains("周天") || trimmed.contains("星期天") { return 7 }
         let english = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
-        for (i, e) in english.enumerated() where lowered.range(of: "\\b\(e)", options: .regularExpression) != nil {
-            return i + 1
+        // A subject such as "Monetary Theory" or "French Friendship"
+        // must not be mistaken for an earlier weekday in the same row.
+        if let match = lowered.range(of: #"(?<![a-z])(?:mon(?:day)?|tue(?:s(?:day)?)?|wed(?:nesday)?|thu(?:rs?(?:day)?)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)(?![a-z])"#,
+                                     options: .regularExpression),
+           let index = english.firstIndex(of: String(lowered[match].prefix(3))) {
+            return index + 1
         }
         if allowBare {
             if trimmed == "天" { return 7 }
@@ -141,17 +165,20 @@ enum WeekdayName {
 
     /// 解析表头里的「11/23」「11-23」「11.23」。
     private static func dateInHeader(_ text: String) -> Date? {
-        guard let match = text.range(of: #"(\d{1,2})[/.-](\d{1,2})"#, options: .regularExpression) else { return nil }
+        guard let match = text.range(of: #"(?<!\d)(?:\d{4}[/.-])?\d{1,2}[/.-]\d{1,2}(?!\d)"#, options: .regularExpression) else { return nil }
         let snippet = String(text[match])
         let parts = snippet.split { "/.-".contains($0) }.compactMap { Int($0) }
-        guard parts.count == 2 else { return nil }
-        let month = parts[0], day = parts[1]
+        guard parts.count == 2 || parts.count == 3 else { return nil }
+        let month = parts[parts.count - 2], day = parts[parts.count - 1]
         let cal = SemesterCalendar.calendar
         var year = cal.component(.year, from: .now)
         let currentMonth = cal.component(.month, from: .now)
         if month - currentMonth > 6 { year -= 1 }
         if currentMonth - month > 6 { year += 1 }
-        return cal.date(from: DateComponents(year: year, month: month, day: day))
+        if parts.count == 3 { year = parts[0] }
+        guard let date = cal.date(from: DateComponents(year: year, month: month, day: day)),
+              cal.component(.month, from: date) == month, cal.component(.day, from: date) == day else { return nil }
+        return date
     }
 }
 
@@ -183,6 +210,42 @@ struct CourseSnapshot: Codable, Hashable, Identifiable {
 
     func occurs(inWeek week: Int) -> Bool {
         weeks.isEmpty || weeks.contains(week)
+    }
+}
+
+/// The sidebar is a guide, not a new bell schedule. Keep it stable across
+/// week changes and never manufacture a break inside a printed block.
+struct WeekGridRow: Hashable, Identifiable {
+    let first: Int
+    let last: Int
+    let startMinutes: Int
+    let endMinutes: Int
+    var id: Self { self }
+    var label: String { first == last ? "\(first)" : "\(first)–\(last)" }
+
+    static func rows(for courses: [CourseSnapshot], slots: [PeriodSlot]) -> [Self] {
+        let timed = courses.filter { $0.endMinutes > $0.startMinutes }
+        let numbered = Set(timed.filter { $0.startPeriod > 0 && $0.endPeriod >= $0.startPeriod }.map {
+            Self(first: $0.startPeriod, last: $0.endPeriod, startMinutes: $0.startMinutes, endMinutes: $0.endMinutes)
+        })
+        if timed.isEmpty || (!numbered.isEmpty && numbered.allSatisfy({
+            PeriodTable.slot($0.first, in: slots)?.startMinutes == $0.startMinutes &&
+            PeriodTable.slot($0.last, in: slots)?.endMinutes == $0.endMinutes
+        })) {
+            return slots.map { Self(first: $0.index, last: $0.index, startMinutes: $0.startMinutes, endMinutes: $0.endMinutes) }
+        }
+        let blocks = numbered.sorted { $0.first < $1.first }
+        if !blocks.isEmpty && zip(blocks, blocks.dropFirst()).allSatisfy({
+            $0.last < $1.first && $0.endMinutes <= $1.startMinutes
+        }) {
+            return blocks
+        }
+        // Clock-only courses, or two schools using different hours for
+        // the same period, have no single valid set of period labels.
+        guard let start = timed.map(\.startMinutes).min(), let end = timed.map(\.endMinutes).max() else { return [] }
+        return stride(from: start / 60 * 60, to: end, by: 60).map {
+            Self(first: 0, last: 0, startMinutes: $0, endMinutes: min(1440, $0 + 60))
+        }
     }
 }
 
@@ -226,9 +289,22 @@ enum SemesterCalendar {
         return cal.date(byAdding: .day, value: -(week - 1) * 7, to: weekStart)
     }
 
+    static func nextDay(after date: Date) -> Date {
+        let cal = calendar
+        return cal.dateInterval(of: .day, for: date)?.end
+            ?? cal.startOfDay(for: date).addingTimeInterval(86_400)
+    }
+
     static func date(on day: Date, minutes: Int) -> Date {
-        let start = calendar.startOfDay(for: day)
-        return start.addingTimeInterval(TimeInterval(minutes * 60))
+        // Bell times are local wall times. A day with a clock change can
+        // contain 23 or 25 hours, so elapsed time from midnight is unsafe.
+        let cal = calendar
+        if (0..<1440).contains(minutes),
+           let time = cal.date(bySettingHour: minutes / 60, minute: minutes % 60, second: 0, of: day,
+                               matchingPolicy: .nextTimePreservingSmallerComponents, repeatedTimePolicy: .first) {
+            return time
+        }
+        return cal.startOfDay(for: day).addingTimeInterval(TimeInterval(minutes) * 60)
     }
 }
 
@@ -278,7 +354,9 @@ enum ImportWeekScope: String, CaseIterable, Identifiable {
         }
     }
 
-    func weeks(detectedWeek: Int?, through maxWeek: Int = 20) -> [Int] {
+    static let defaultRange = 1...20
+
+    func weeks(detectedWeek: Int?, through maxWeek: Int = ImportWeekScope.defaultRange.upperBound) -> [Int] {
         let maxWeek = max(1, min(maxWeek, 30))
         switch self {
         case .autoDetected:
@@ -312,9 +390,10 @@ enum ScheduleQuery {
             let week = SemesterCalendar.weekNumber(of: day, semesterStart: semesterStart)
             if week >= 1 {
                 for course in courses where course.weekday == weekday && course.occurs(inWeek: week) {
+                    guard course.startMinutes >= 0, course.endMinutes < 1440, course.endMinutes > course.startMinutes else { continue }
                     let start = SemesterCalendar.date(on: day, minutes: course.startMinutes)
                     let end = SemesterCalendar.date(on: day, minutes: course.endMinutes)
-                    if end >= from && start <= to {
+                    if end > start && end > from && start <= to {
                         result.append(ClassOccurrence(course: course, start: start, end: end, week: week))
                     }
                 }
@@ -328,8 +407,41 @@ enum ScheduleQuery {
     static func day(_ date: Date, courses: [CourseSnapshot], semesterStart: Date) -> [ClassOccurrence] {
         let cal = SemesterCalendar.calendar
         let start = cal.startOfDay(for: date)
-        let end = start.addingTimeInterval(86_399)
+        let end = SemesterCalendar.nextDay(after: start).addingTimeInterval(-1)
         return occurrences(of: courses, from: start, to: end, semesterStart: semesterStart)
+    }
+
+    static func reminders(courses: [CourseSnapshot], semesterStart: Date, now: Date, leadMinutes: Int)
+        -> [(occurrence: ClassOccurrence, fire: Date)] {
+        let limit = SemesterCalendar.calendar.date(byAdding: .day, value: 7, to: now) ?? now
+        let lead = TimeInterval(leadMinutes) * 60
+        let classes = occurrences(of: courses, from: now, to: limit, semesterStart: semesterStart)
+        return Array(classes.lazy.compactMap { occurrence -> (ClassOccurrence, Date)? in
+            let fire = occurrence.start.addingTimeInterval(-lead)
+            return fire > now ? (occurrence, fire) : nil
+        }.prefix(60))
+    }
+
+    /// Accept a reminder or live countdown only while its original slot
+    /// still exists in the current timetable and teaching week.
+    static func scheduledClass(course: CourseSnapshot, start: Date, semesterStart: Date, now: Date = .now) -> ClassOccurrence? {
+        day(start, courses: [course], semesterStart: semesterStart).first { $0.start == start && $0.end > now }
+    }
+
+    /// Prefer a class in session over either neighbour's tolerance window.
+    /// During a break, use the nearer bell, keeping the earlier class on a tie.
+    static func classForPhoto(at date: Date, in occurrences: [ClassOccurrence], tolerance: TimeInterval) -> ClassOccurrence? {
+        var best: ClassOccurrence?
+        var distance = TimeInterval.infinity
+        for item in occurrences {
+            if item.isOngoing(at: date) { return item }
+            let gap = max(item.start.timeIntervalSince(date), date.timeIntervalSince(item.end))
+            if gap <= tolerance && gap < distance {
+                best = item
+                distance = gap
+            }
+        }
+        return best
     }
 
     /// 正在上的课，或之后最近的一节课。
@@ -339,16 +451,137 @@ enum ScheduleQuery {
     }
 }
 
+/// The notification center can finish an add after its caller is cancelled.
+/// Finish that outstanding call before applying the newest snapshot.
+@MainActor
+final class ScheduleUpdateQueue {
+    private var current: Task<Void, Never>?
+
+    func replace(with operation: @escaping @MainActor () async -> Void) -> Task<Void, Never> {
+        let previous = current
+        previous?.cancel()
+        let update = Task { @MainActor in
+            await previous?.value
+            guard !Task.isCancelled else { return }
+            await operation()
+        }
+        current = update
+        return update
+    }
+}
+
 enum WeeksParser {
+    // A printed range is distinct from the selected occurrences. For example,
+    // weeks 3–12 odd end at 11, but the last available even week is still 12.
+    static func normalized(_ text: String) -> String {
+        var value = text.folding(options: .widthInsensitive, locale: nil)
+            .replacingOccurrences(of: "週", with: "周")
+            .replacingOccurrences(of: "單", with: "单")
+            .replacingOccurrences(of: "雙", with: "双")
+            .replacingOccurrences(of: "毎", with: "每")
+            .replacingOccurrences(of: #"[–—−‒‐‑～〜~至到]"#, with: "-", options: .regularExpression)
+        // Some tables repeat the week unit and ordinal at both ends, e.g.
+        // 第3週～第12週. Keep the range intact before extracting its numbers.
+        if value.contains("-") {
+            value = value.replacingOccurrences(of: #"(?<=\d)\s*周?\s*-\s*第?\s*(?=\d)"#,
+                                               with: "-", options: .regularExpression)
+        }
+        if value.contains("周") && (value.contains("・") || value.contains("·")) {
+            value = value.replacingOccurrences(of: #"(?<=[0-9周])\s*[・·]\s*(?=第?\d)"#,
+                                               with: ",", options: .regularExpression)
+        }
+        return value
+    }
+
+    static func printedRange(in text: String) -> ClosedRange<Int>? {
+        let value = normalized(text).filter { !$0.isWhitespace }
+        let pattern = #"(?<![\d,:、])([0-9]{1,2})-([0-9]{1,2})(?![\d,:、])"#
+        guard let found = value.range(of: pattern, options: .regularExpression),
+              !value.contains(where: { ",、;".contains($0) }) else { return nil }
+        let pair = value[found].split(separator: "-").compactMap { Int($0) }
+        guard pair.count == 2, pair[0] >= 1, pair[1] <= 30, pair[0] <= pair[1] else { return nil }
+        return pair[0]...pair[1]
+    }
+
+    // A separator after a complete rule starts an independent clause.
+    // In "1,3,5周" all commas are part of the same numeric list.
+    private static func clauses(_ text: String) -> [String]? {
+        guard text.contains(where: { ",、;".contains($0) }),
+              text.contains("单") || text.contains("双") || text.contains("每") else { return nil }
+        let tagged = text.filter { !$0.isWhitespace }
+            .replacingOccurrences(of: #"(?<=[周单双每)])[,、;](?=第?[0-9])"#, with: "|", options: .regularExpression)
+        guard tagged.contains("|"), !text.contains("|") else { return nil }
+        return tagged.components(separatedBy: "|")
+    }
+
+    static func customSelection(_ text: String) -> (weeks: [Int], range: ClosedRange<Int>?)? {
+        // In a hand-entered list, a space between two numbers is a
+        // separator. "1 3" must not silently turn into week thirteen.
+        let compact = normalized(text)
+            .replacingOccurrences(of: #"(?<=[0-9周])\s+(?=第?[0-9])"#, with: ",", options: .regularExpression)
+            .filter { !$0.isWhitespace }
+        if compact.isEmpty || compact == "每周" { return ([], nil) }
+        if compact == "单周" || compact == "双周" {
+            return (parse(compact), ImportWeekScope.defaultRange)
+        }
+        if let groups = clauses(compact) {
+            var selected = Set<Int>()
+            for group in groups {
+                guard let part = customSelection(group), !part.weeks.isEmpty else { return nil }
+                selected.formUnion(part.weeks)
+            }
+            return (selected.sorted(), nil)
+        }
+        let value = compact.replacingOccurrences(of: "、", with: ",").replacingOccurrences(of: ";", with: ",")
+        guard value.range(of: #"^第?\d{1,2}(?:-\d{1,2})?周?(?:,第?\d{1,2}(?:-\d{1,2})?周?)*(?:\([单双每]周?\)|[单双每]周?)?$"#,
+                          options: .regularExpression) != nil else { return nil }
+        let numbers = value.split { !$0.isNumber }.compactMap { Int($0) }
+        guard numbers.allSatisfy({ (1...30).contains($0) }) else { return nil }
+        for group in value.split(separator: ",") where group.contains("-") {
+            guard printedRange(in: String(group)) != nil else { return nil }
+        }
+        let weeks = parse(value)
+        guard !weeks.isEmpty else { return nil }
+        return (weeks, printedRange(in: value))
+    }
+
+    static func alternating(odd: Bool, in bounds: ClosedRange<Int>) -> [Int] {
+        bounds.filter { $0.isMultiple(of: 2) != odd }
+    }
+
+    /// A user can switch parity without losing either endpoint of a printed range.
+    /// Explicit lists remain unchanged until the user chooses a different rule.
+    static func selectionRange(_ weeks: [Int], printed: ClosedRange<Int>?) -> ClosedRange<Int> {
+        if let printed { return printed }
+        if let first = weeks.min(), let last = weeks.max(), first < last { return first...last }
+        return ImportWeekScope.defaultRange
+    }
+
+    static func display(_ weeks: [Int], range: ClosedRange<Int>?) -> String {
+        if weeks.isEmpty { return L.t("每周") }
+        if let range, range.count > 1 {
+            let title = L.t("第 {0} 周", "\(range.lowerBound)–\(range.upperBound)")
+            if weeks == Array(range) { return title }
+            for odd in [true, false] where weeks == alternating(odd: odd, in: range) {
+                return title + " · " + L.t(odd ? "单周" : "双周")
+            }
+        }
+        // Lists such as 3,6,9,12 are not continuous or alternating ranges.
+        return weeks.map(String.init).joined(separator: ", ")
+    }
+
     /// 解析 "1-16周"、"1-8,10-16"、"1-16(单)"、"3,5,7周"、"第1-16周（每周）" 等。
     /// 空数组表示每周；单/双周会过滤奇偶。
     static func parse(_ text: String) -> [Int] {
-        let raw = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let raw = normalized(text.trimmingCharacters(in: .whitespacesAndNewlines))
+        if let groups = clauses(raw) {
+            return Set(groups.flatMap { parse($0) }).sorted()
+        }
         // 纯「每周」/「第1-16周（每周）」里的每周 → 有数字则取范围且不筛单双；仅「每周」→ 空
-        let compact = raw.replacingOccurrences(of: #"[（()）\s]"#, with: "", options: .regularExpression)
+        let compact = raw.replacingOccurrences(of: #"[()\s]"#, with: "", options: .regularExpression)
         if compact == "每周" { return [] }
         // 仅整行单双周标签沿用导入页的学期上限。兼容 format 输出和编辑框去掉「周」后的「单(至19)」。
-        if compact.range(of: #"^[单双](?:周|周?至[0-9]{1,2}周?)$"#, options: .regularExpression) != nil {
+        if compact.range(of: #"^[单双](?:周|周?-[0-9]{1,2}周?)$"#, options: .regularExpression) != nil {
             let scope: ImportWeekScope = compact.hasPrefix("单") ? .oddWeeks : .evenWeeks
             if let last = Int(compact.filter(\.isNumber)) {
                 guard (1...30).contains(last) else { return [] }
@@ -357,12 +590,7 @@ enum WeeksParser {
             return scope.weeks(detectedWeek: nil)
         }
 
-        var t = raw.replacingOccurrences(of: "，", with: ",")
-            .replacingOccurrences(of: "、", with: ",")
-            .replacingOccurrences(of: "—", with: "-")
-            .replacingOccurrences(of: "–", with: "-")
-            .replacingOccurrences(of: "~", with: "-")
-            .replacingOccurrences(of: "至", with: "-")
+        var t = raw.replacingOccurrences(of: "、", with: ",")
         // 「每周」标记不参与单双判断
         let hasEvery = t.contains("每周")
         let oddOnly = !hasEvery && t.contains("单")
@@ -371,7 +599,7 @@ enum WeeksParser {
         var weeks = Set<Int>()
         for token in t.split(whereSeparator: { $0 == "," || $0 == " " }) {
             let bounds = token.split(separator: "-").compactMap { Int($0) }
-            if bounds.count == 2, bounds[0] <= bounds[1], bounds[1] <= 30 {
+            if bounds.count == 2, bounds[0] >= 1, bounds[0] <= bounds[1], bounds[1] <= 30 {
                 weeks.formUnion(bounds[0]...bounds[1])
             } else if bounds.count == 1, bounds[0] >= 1, bounds[0] <= 30 {
                 weeks.insert(bounds[0])

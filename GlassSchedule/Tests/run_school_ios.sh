@@ -23,7 +23,7 @@ print(next((d for d in phones if d["state"]=="Booted"),phones[0])["udid"])')
 xcrun --sdk iphonesimulator swiftc -target "$(uname -m)-apple-ios26.0-simulator" \
   -D IMAGE_TEST -D SNAPSHOT_TEST -whole-module-optimization -swift-version 5 -o "$tmp/reader" \
   Shared/Core/{Language,ScheduleCore,Color+Hex}.swift iOS/Models/Course.swift iOS/Import/CourseImportStore.swift \
-  iOS/Import/{International,CourseDraft,OCRDocument,OCRCleanup,HeuristicParsers,LayoutParsers,HorizontalGridParser,ScheduleImporter,TextExtractor}.swift \
+  iOS/Import/{International,CourseDraft,OCRDocument,OCRCleanup,HeuristicParsers,LayoutParsers,HorizontalGridParser,ScheduleImporter,TextExtractor,PrintedTimetable}.swift \
   Tests/LiveOCRTestSupport.swift Tests/SimSchoolImages.swift
 if ! xcrun simctl list devices booted | grep -F "$udid"; then
   xcrun simctl boot "$udid"

@@ -17,7 +17,10 @@ struct GlassScheduleApp: App {
                 .environment(\.locale, Locale(identifier:L.resolve(language)))
                 .onChange(of:language,initial:true) { old, new in
                     UserDefaults(suiteName:AppGroup.id)?.set(new,forKey:L.key)
-                    if old != new { Task { await AppCoordinator.shared.refreshAll(classifyPhotos:false) } }
+                    if old != new {
+                        NotificationScheduler.shared.configure()
+                        Task { await AppCoordinator.shared.refreshAll(classifyPhotos:false) }
+                    }
                 }
                 .environmentObject(PhotoClassifier.shared)
         }
@@ -50,6 +53,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
 @MainActor
 final class AppCoordinator {
     static let shared = AppCoordinator()
+    private let updates = ScheduleUpdateQueue()
 
     func refreshAll(classifyPhotos: Bool = false) async {
         let courses = DataStore.shared.snapshots()
@@ -59,11 +63,15 @@ final class AppCoordinator {
         SharedSettings.payload = payload
         WidgetRefresher.reload()
         WatchSyncService.shared.push(payload)
-        await NotificationScheduler.shared.reschedule(courses: courses)
-        LiveActivityManager.shared.cleanupEnded()
-        if SharedSettings.autoLiveActivity {
-            _ = await LiveActivityManager.shared.startIfUpcoming(courses: courses)
+        let update = updates.replace {
+            await NotificationScheduler.shared.reschedule(courses: courses)
+            guard !Task.isCancelled else { return }
+            await LiveActivityManager.shared.reconcile(courses: courses)
+            if !Task.isCancelled && SharedSettings.autoLiveActivity {
+                _ = await LiveActivityManager.shared.startIfUpcoming(courses: courses)
+            }
         }
+        await update.value
         if classifyPhotos {
             await PhotoClassifier.shared.classifyRecent(days: 14, requestAccessIfNeeded: false)
         }

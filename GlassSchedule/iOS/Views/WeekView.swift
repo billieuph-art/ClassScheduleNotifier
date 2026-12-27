@@ -7,11 +7,15 @@ struct WeekView: View {
     @Query private var courses: [Course]
     @AppStorage(SharedSettings.Key.semesterStart, store: SharedSettings.defaults) private var semesterStartRaw: Double = 0
     @AppStorage(SharedSettings.Key.showWeekend, store: SharedSettings.defaults) private var showWeekend = false
+    @AppStorage(SharedSettings.Key.periodSlots, store: SharedSettings.defaults) private var savedSlots: Data?
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var today = Date.now
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var week: Int?
     @Namespace private var motion
     @Environment(\.accessibilityReduceMotion) private var reduce
     @State private var editor: Editor?
+    @State private var feedback = AdditionFeedback()
     @State private var forward = true
 
     private enum Source: Hashable {
@@ -22,18 +26,34 @@ struct WeekView: View {
     private struct Editor: Identifiable {
         let id: Source
         let course: Course?
+        var returnFrame: CGRect? = nil
+        var card: CourseCardSource? = nil
     }
 
-    private func edit(_ course: Course) {
-        editor = Editor(id: .course(course.id, displayedWeek), course: course)
+    private func edit(_ course: Course, from card: CourseCardSource) {
+        guard editor == nil else { return }
+        ClassioTouch.action()
+        let id = Source.course(course.id, displayedWeek)
+        guard !reduce, let bounds = card.origin.frame else {
+            editor = Editor(id: id, course: course)
+            return
+        }
+        // The live editor owns the reveal and return. Do not also slide
+        // the full-screen cover over the card.
+        var transaction = Transaction(animation: nil)
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            editor = Editor(id: id, course: course, returnFrame: bounds, card: card)
+        }
     }
 
     private func selectWeek(_ value: Int?) {
         let target = value ?? currentWeek
         guard target != displayedWeek else { return }
+        ClassioTouch.selection()
         forward = target > displayedWeek
         withAnimation(reduce ? .easeOut(duration: 0.14) : .smooth(duration: 0.35)) {
-            week = value
+            week = value == currentWeek ? nil : value
         }
     }
 
@@ -49,9 +69,14 @@ struct WeekView: View {
     private let headerHeight: CGFloat = 40
 
     private var semesterStart: Date { Date(timeIntervalSinceReferenceDate: semesterStartRaw) }
-    private var currentWeek: Int { max(1, SemesterCalendar.weekNumber(of: .now, semesterStart: semesterStart)) }
+    private var currentWeek: Int { max(1, SemesterCalendar.weekNumber(of: today, semesterStart: semesterStart)) }
+    private var lastWeek: Int { max(30, currentWeek) }
     private var displayedWeek: Int { week ?? currentWeek }
-    private var slots: [PeriodSlot] { SharedSettings.periodSlots }
+    private var slots: [PeriodSlot] {
+        guard let savedSlots, let result = try? JSONDecoder().decode([PeriodSlot].self, from: savedSlots),
+              !result.isEmpty else { return PeriodTable.defaultSlots }
+        return result
+    }
     private var days: [Int] {
         let hasWeekendClass = courses.contains { $0.weekday >= 6 }
         return Array(1...((showWeekend || hasWeekendClass) ? 7 : 5))
@@ -77,18 +102,35 @@ struct WeekView: View {
             }
             .background(GlassBackground())
             .navigationTitle(L.t("课表"))
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .active { today = .now }
+            }
+            .onChange(of: semesterStartRaw) { _, _ in week = nil }
+            .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in today = .now }
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button(L.t("添加课程"), systemImage: "plus") {
-                        editor = Editor(id: .add, course: nil)
+                        guard editor == nil else { return }
+                        ClassioTouch.action()
+                        editor = Editor(id: .add, course: nil, returnFrame: feedback.origin.frame)
                     }
                     .accessibilityIdentifier("addCourse")
-                    .motionSource(Source.add, in: motion, radius: 24)
+                    .background(feedback.origin.marker)
+                    .matchedTransitionSource(id: Source.add, in: motion)
                 }
             }
-            .fullScreenCover(item: $editor) { target in
-                CourseEditorView(course: target.course)
-                    .motionDestination(target.id, in: motion)
+            .fullScreenCover(item: $editor, onDismiss: feedback.coverDidDismiss) { target in
+                if let course = target.course, let card = target.card, let start = target.returnFrame {
+                    CourseCardPresentation(course: course, feedback: feedback, source: card, start: start)
+                        .ignoresSafeArea()
+                        .presentationBackground(.clear)
+                        .interactiveDismissDisabled()
+                } else if let course = target.course {
+                    CourseEditorView(course: course, feedback: feedback)
+                } else {
+                    CourseEditorView(course: nil, feedback: feedback, returnFrame: target.returnFrame)
+                        .motionDestination(target.id, in: motion)
+                }
             }
         }
     }
@@ -104,7 +146,7 @@ struct WeekView: View {
                         Text(L.day(day) + " · " + dateText(for:day)).font(.headline)
                         if daily.isEmpty { Text("—") }
                         ForEach(daily) { course in
-                            Button { edit(course) } label: {
+                            WeekCourseButton(radius: 14, open: { edit(course, from: $0) }) {
                                 VStack(alignment:.leading) {
                                     Text(course.name).bold()
                                     Text(course.snapshot.timeText)
@@ -117,9 +159,6 @@ struct WeekView: View {
                                 .padding()
                                 .background(.thinMaterial,in:.rect(cornerRadius:14))
                             }
-                            .buttonStyle(CardPress())
-                            .accessibilityIdentifier("weekCourse")
-                            .motionSource(Source.course(course.id, displayedWeek), in: motion, radius: 14)
                         }
                     }.frame(maxWidth:.infinity,alignment:.leading)
                 }
@@ -133,6 +172,7 @@ struct WeekView: View {
                 Button(L.t("上一周"), systemImage: "chevron.left") { selectWeek(max(1, displayedWeek - 1)) }
                     .labelStyle(.iconOnly)
                     .buttonStyle(.glass)
+                    .disabled(displayedWeek <= 1)
                 Spacer()
                 VStack(spacing: 0) {
                     Text(L.t("第 {0} 周", displayedWeek)).font(.headline)
@@ -144,9 +184,10 @@ struct WeekView: View {
                     }
                 }
                 Spacer()
-                Button(L.t("下一周"), systemImage: "chevron.right") { selectWeek(min(30, displayedWeek + 1)) }
+                Button(L.t("下一周"), systemImage: "chevron.right") { selectWeek(min(lastWeek, displayedWeek + 1)) }
                     .labelStyle(.iconOnly)
                     .buttonStyle(.glass)
+                    .disabled(displayedWeek >= lastWeek)
             }
         }
     }
@@ -155,7 +196,7 @@ struct WeekView: View {
         let width = gridWidth > 0 ? gridWidth : 360
         let metrics = GridMetrics(width: width, dayCount: days.count, sizeClass: horizontalSizeClass)
         // Compute the time bounds once for all rows and cards in this layout.
-        let periods = slots
+        let periods = WeekGridRow.rows(for: courses.map(\.snapshot), slots: slots)
         let startMinute = min(periods.map(\.startMinutes).min() ?? 480, courses.map(\.startMinutes).min() ?? 1440)
         let endMinute = max(periods.map(\.endMinutes).max() ?? 1320, courses.map(\.endMinutes).max() ?? 0)
         let timelineHeight = CGFloat(max(60, endMinute - startMinute)) * metrics.pointsPerMinute
@@ -186,13 +227,17 @@ struct WeekView: View {
                 let height = max(26, CGFloat(max(1, slot.endMinutes - slot.startMinutes)) * metrics.pointsPerMinute)
                 HStack(spacing: 0) {
                     VStack(spacing: 1) {
-                        Text("\(slot.index)").font(.caption.bold())
+                        if slot.first > 0 {
+                            Text(slot.label).font(.caption.bold()).lineLimit(1).minimumScaleFactor(0.65)
+                        }
                         Text(TimeFormat.string(slot.startMinutes))
                             .font(.system(size: metrics.timeFontSize * textScale))
                             .foregroundStyle(.secondary)
-                        Text(TimeFormat.string(slot.endMinutes))
-                            .font(.system(size: metrics.timeFontSize * textScale))
-                            .foregroundStyle(.tertiary)
+                        if slot.first > 0 {
+                            Text(TimeFormat.string(slot.endMinutes))
+                                .font(.system(size: metrics.timeFontSize * textScale))
+                                .foregroundStyle(.tertiary)
+                        }
                     }
                     .frame(width: metrics.periodColumnWidth, height: height, alignment: .top)
                     .padding(.top, 2)
@@ -211,21 +256,16 @@ struct WeekView: View {
                 let end = resolvedEnd(course)
                 let top = CGFloat(start - startMinute) * metrics.pointsPerMinute
                 let height = max(26, CGFloat(max(1, end - start)) * metrics.pointsPerMinute - 3)
-                Button { edit(course) } label: {
-                    // Match the glass surface alone. The editor has its own labels, and
-                    // a narrow column's text should never scale to the width of the phone.
+                WeekCourseButton(radius: 10, open: { edit(course, from: $0) }) {
                     Color.clear
                         .frame(width: max(28, metrics.columnWidth - 4), height: height)
                         .glassEffect(.regular.tint(Color(hex: course.colorHex).opacity(0.55)).interactive(),
                                      in: .rect(cornerRadius: 10))
-                        .motionSource(Source.course(course.id, displayedWeek), in: motion, radius: 10)
                         .overlay {
                             CourseBlock(course: course, compact: metrics.compactHeaders)
                         }
                         .contentShape(.rect(cornerRadius: 10))
                 }
-                .buttonStyle(CardPress())
-                .accessibilityIdentifier("weekCourse")
                 .offset(x: metrics.periodColumnWidth + column * metrics.columnWidth + 2,
                         y: headerHeight + top + 1)
             }
@@ -306,9 +346,9 @@ private struct CourseBlock: View {
                     .minimumScaleFactor(0.7)
                     .foregroundStyle(.secondary)
             }
-            if !compact {
+            if !compact || course.endMinutes - course.startMinutes >= 70 {
                 Text(course.snapshot.timeText)
-                    .font(.system(size: 9 * textScale))
+                    .font(.system(size: (compact ? 8 : 9) * textScale))
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
                     .foregroundStyle(.secondary)
