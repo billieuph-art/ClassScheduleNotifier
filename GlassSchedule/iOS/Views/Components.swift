@@ -117,6 +117,18 @@ struct GlassBackground: View {
     }
 }
 
+/// Low-cost reading surface for form rows. The enclosing list keeps its
+/// section corners; glass belongs to the controls floating above the text.
+struct FormSurface: View {
+    @Environment(\.accessibilityReduceTransparency) private var solid
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    var body: some View {
+        Color(uiColor: .secondarySystemGroupedBackground)
+            .opacity(solid || contrast == .increased ? 1 : 0.72)
+    }
+}
+
 struct CourseCard: View {
     let occurrence: ClassOccurrence
     var highlighted = false

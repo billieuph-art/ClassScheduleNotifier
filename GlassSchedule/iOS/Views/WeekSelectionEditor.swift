@@ -29,9 +29,11 @@ struct WeekSelectionEditor: View {
             WeekSelectionSummary(text: WeeksParser.display(weeks, range: bounds), invalid: invalidInput != nil)
                 .font(.subheadline.weight(.medium))
                 .accessibilityIdentifier("selectedWeeks")
-            HStack(spacing: 10) {
-                parityButton(odd: true)
-                parityButton(odd: false)
+            GlassEffectContainer(spacing: 6) {
+                HStack(spacing: 10) {
+                    parityButton(odd: true)
+                    parityButton(odd: false)
+                }
             }
             TextField(L.t("周次（如 13 或 1,3,5，留空为每周）"), text: Binding(
                 get: { invalidInput ?? typed ?? weeks.map(String.init).joined(separator: ",") },
@@ -82,7 +84,7 @@ struct WeekSelectionEditor: View {
             .padding(.horizontal, 6)
             .padding(.vertical, 6)
             .frame(maxWidth: .infinity, minHeight: 44)
-            .background(active ? Color.accentColor : Color.accentColor.opacity(0.11), in: Capsule())
+            .glassEffect(active ? .regular.tint(.accentColor).interactive() : .regular.interactive(), in: .capsule)
             .contentShape(Capsule())
         }
         .buttonStyle(CardPress())
@@ -122,7 +124,7 @@ struct PeriodAdjustment: View {
                 Divider().frame(height: 24)
                 adjust(1)
             }
-            .background(.quaternary.opacity(0.65), in: Capsule())
+            .glassEffect(.regular, in: .capsule)
         }
         .frame(minHeight: 48)
     }

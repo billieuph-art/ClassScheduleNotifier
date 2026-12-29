@@ -3,8 +3,6 @@ import SwiftUI
 
 struct CourseEditorView: View {
     private let course: Course?
-    private let returnFrame: CGRect?
-    private let cover: CourseCoverActions?
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var context
@@ -30,11 +28,8 @@ struct CourseEditorView: View {
 
     private let slots = SharedSettings.periodSlots
 
-    init(course: Course?, feedback: AdditionFeedback, returnFrame: CGRect? = nil,
-         cover: CourseCoverActions? = nil) {
-        self.cover = cover
+    init(course: Course?, feedback: AdditionFeedback) {
         self.feedback = feedback
-        self.returnFrame = returnFrame
         self.course = course
         let slots = SharedSettings.periodSlots
         guard let course else {
@@ -77,6 +72,8 @@ struct CourseEditorView: View {
                     TextField(L.t("专业（用于资料归档文件夹）"), text: $major.displayedMajor)
                     ColorPicker(L.t("颜色"), selection: $color, supportsOpacity: false)
                 }
+                .listRowBackground(FormSurface())
+                .glassStage(0)
                 Section(L.t("时间")) {
                     Picker(L.t("星期"), selection: $weekday.tactile()) {
                         ForEach(1...7, id: \.self) { Text(L.day($0)).tag($0) }
@@ -101,18 +98,25 @@ struct CourseEditorView: View {
                         Text(L.t("下课时间须晚于上课时间。")).font(.footnote).foregroundStyle(.red)
                     }
                 }
+                .listRowBackground(FormSurface())
+                .glassStage(1)
                 Section(L.t("周次归属")) {
                     WeekSelectionEditor(weeks: $weeks, bounds: $weekRange, invalidInput: $invalidWeekInput)
                 }
+                .listRowBackground(FormSurface())
+                .glassStage(2)
                 Section(L.t("备注")) {
                     TextField(L.t("备注"), text: $notes, axis: .vertical)
                 }
+                .listRowBackground(FormSurface())
+                .glassStage(3)
                 if course != nil {
                     Section {
                         Button(L.t("删除课程"), role: .destructive) { ClassioTouch.action(); confirmDelete = true }
                     }
                 }
             }
+            .glassEntrance()
             .scrollContentBackground(.hidden)
             .background(GlassBackground())
             .background(feedback.anchor)
@@ -139,8 +143,7 @@ struct CourseEditorView: View {
                 Button(L.t("删除"), role: .destructive) {
                     if let course { context.delete(course) }
                     guard persist() else { return }
-                    Task { await AppCoordinator.shared.refreshAll() }
-                    close()
+                    feedback.finishEdit(dismiss: dismiss)
                 }
             }
         }
@@ -148,7 +151,7 @@ struct CourseEditorView: View {
 
     private func close() {
         ClassioTouch.action()
-        if let cover { cover.close() } else { dismiss() }
+        dismiss()
     }
 
     private func applySlotTime(_ period: Int, isStart: Bool) {
@@ -207,10 +210,9 @@ struct CourseEditorView: View {
         if course == nil { context.insert(target) }
         guard persist() else { return }
         if course == nil {
-            feedback.committed(to: returnFrame, dismiss: cover?.dismiss ?? dismiss)
+            feedback.committed(dismiss: dismiss)
         } else {
-            close()
-            Task { await AppCoordinator.shared.refreshAll() }
+            feedback.finishEdit(dismiss: dismiss)
         }
     }
 }

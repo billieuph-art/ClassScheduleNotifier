@@ -34,6 +34,7 @@ struct MaterialsView: View {
                     classifyCard
                         .listRowBackground(Color.clear)
                         .listRowInsets(EdgeInsets())
+                        .glassStage(0)
                 }
                 ForEach(groups, id: \.0) { major, list in
                     Section {
@@ -61,15 +62,19 @@ struct MaterialsView: View {
                                         .contentTransition(reduce ? .opacity : .numericText())
                                 }
                             }
-                            .matchedTransitionSource(id: course.id, in: motion)
+                            .cardZoomSource(course.id, in: motion, radius: 16)
+                            .listRowBackground(FormSurface())
+                            .glassStage(2)
                         }
                     } header: {
                         Label(displayName(major), systemImage: "folder")
                             .textCase(nil)
                             .fixedSize(horizontal: false, vertical: true)
+                            .glassStage(1)
                     }
                 }
             }
+            .glassEntrance()
             .scrollContentBackground(.hidden)
             .background(GlassBackground())
             .navigationTitle(L.t("复习资料"))
@@ -172,6 +177,7 @@ struct CourseMaterialsView: View {
                 ContentUnavailableView(L.t("暂无资料"), systemImage: "photo.on.rectangle",
                                        description: Text(L.t("上课时拍下板书或 PPT，回到 App 后会自动归类到这里。")))
                     .padding(.top, 60)
+                    .glassStage(1)
             } else {
                 LazyVGrid(columns: columns, spacing: 8) {
                     ForEach(visible) { material in
@@ -179,8 +185,10 @@ struct CourseMaterialsView: View {
                     }
                 }
                 .padding()
+                .glassStage(1)
             }
         }
+        .glassEntrance()
         .background(GlassBackground())
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)

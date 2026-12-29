@@ -50,61 +50,45 @@ private enum SuccessTiming {
     static let duration = 1.55
 }
 
-/// Capture the real toolbar control before the cover hides it. Each scene
-/// uses its own source view; no global screen or key-window lookup is needed.
-@MainActor
-final class AdditionOrigin {
-    fileprivate weak var view: UIView?
-
-    var marker: some View {
-        FeedbackMarker(origin: self).allowsHitTesting(false).accessibilityHidden(true)
-    }
-
-    var frame: CGRect? {
-        guard let view, let window = view.window else { return nil }
-        // A scrolled or very tall card may be tappable even when its
-        // geometric midpoint is offscreen. Use the portion still visible.
-        var rect = view.convert(view.bounds, to: window).intersection(window.bounds)
-        var parent = view.superview
-        while let container = parent, container !== window {
-            if container.clipsToBounds {
-                rect = rect.intersection(container.convert(container.bounds, to: window))
-            }
-            parent = container.superview
-        }
-        return rect.isEmpty || rect.isNull ? nil : rect
-    }
-}
-
-private extension CGRect {
-    var centerPoint: CGPoint { CGPoint(x: midX, y: midY) }
-}
-
+/// Observe just the presenting scene. The toast should stay centred in its
+/// window while the system returns the live editor to its matched control.
 private struct FeedbackMarker: UIViewRepresentable {
-    let origin: AdditionOrigin
-    func makeUIView(context: Context) -> UIView {
-        let view = UIView()
-        origin.view = view
-        return view
-    }
+    let feedback: AdditionFeedback
 
-    func updateUIView(_ uiView: UIView, context: Context) {
-        origin.view = uiView
-    }
+    func makeUIView(context: Context) -> UIView { UIView() }
+    func updateUIView(_ view: UIView, context: Context) { feedback.anchorView = view }
 }
 
 @MainActor
 final class AdditionFeedback {
-    let origin = AdditionOrigin()
-    private let editor = AdditionOrigin()
-    private var pendingReturn: (() -> Void)?
+    fileprivate weak var anchorView: UIView?
     private var engine: CHHapticEngine?
     private var impact: UIImpactFeedbackGenerator?
+    private var refreshOnReturn = false
 
-    var anchor: some View { editor.marker.frame(width: 1, height: 1) }
+    // The record is already persisted. Rebuilding widgets and rescheduling
+    // notifications on the main actor can stall the first frames of the zoom.
+    func finishEdit(dismiss: DismissAction) {
+        refreshOnReturn = true
+        ClassioTouch.action()
+        dismiss()
+    }
+
+    func editorDidDismiss() {
+        guard refreshOnReturn else { return }
+        refreshOnReturn = false
+        Task { await AppCoordinator.shared.refreshAll() }
+    }
+
+    var anchor: some View {
+        FeedbackMarker(feedback: self)
+            .frame(width: 1, height: 1)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
 
     func prepare() {
-        guard let window = editor.view?.window else { return }
+        guard let window = anchorView?.window else { return }
         impact = UIImpactFeedbackGenerator(style: .rigid, view: window)
         impact?.prepare()
         guard CHHapticEngine.capabilitiesForHardware().supportsHaptics else { return }
@@ -148,65 +132,26 @@ final class AdditionFeedback {
         }
     }
 
-    func coverDidDismiss() {
-        guard let play = pendingReturn else {
-            impact = nil
-            return
-        }
-        pendingReturn = nil
-        // Leave SwiftUI's dismissal update before touching UIKit layout.
-        DispatchQueue.main.async { [self] in
-            play()
-            impact = nil
-        }
-    }
-
-    /// A successful save dismisses the live cover under its snapshot.
-    /// The return to the toolbar and the check mark share the same clock.
-    func committed(to destination: CGRect?, dismiss: DismissAction) {
-        guard let window = editor.view?.window else {
+    func committed(dismiss: DismissAction) {
+        defer { impact = nil }
+        guard let window = anchorView?.window else {
             dismiss()
             Task { await AppCoordinator.shared.refreshAll() }
             return
         }
-        let reduced = UIAccessibility.isReduceMotionEnabled
-        let frame = window.bounds
-        var panel: UIView?
-        if !reduced, let destination, frame.contains(destination.centerPoint),
-           let snapshot = window.snapshotView(afterScreenUpdates: false) {
-            // Keep the already-rendered editor visible while SwiftUI removes
-            // the cover. The snapshot stays in memory only for the transition.
-            let crop = UIView(frame: frame)
-            crop.clipsToBounds = true
-            crop.layer.zPosition = 99
-            snapshot.frame = crop.bounds
-            crop.addSubview(snapshot)
-            window.addSubview(crop)
-            panel = crop
-        }
         let message = L.t("添加成功")
         let toast = SuccessToast(message: message)
         window.endEditing(true)
-        // Hold the still frame over the native dismissal. Starting the reveal
-        // before the cover is gone would expose a second copy underneath.
-        pendingReturn = { [weak self] in
-            toast.widthAnchor.constraint(lessThanOrEqualToConstant: window.bounds.width * 0.84).isActive = true
-            toast.bounds.size = toast.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize)
-            toast.center = window.bounds.centerPoint
-            toast.autoresizingMask = [.flexibleTopMargin, .flexibleBottomMargin, .flexibleLeftMargin, .flexibleRightMargin]
-            window.addSubview(toast)
-            toast.layoutIfNeeded()
-            toast.play(panel: panel, destination: self?.origin.frame ?? destination, reduce: reduced)
-            self?.doubleTap()
-            UIAccessibility.post(notification: .announcement, argument: message)
-        }
-        if panel != nil {
-            var transaction = Transaction(animation: nil)
-            transaction.disablesAnimations = true
-            withTransaction(transaction) { dismiss() }
-        } else {
-            dismiss()
-        }
+        toast.widthAnchor.constraint(lessThanOrEqualToConstant: window.bounds.width * 0.84).isActive = true
+        toast.bounds.size = toast.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize)
+        toast.center = CGPoint(x: window.bounds.midX, y: window.bounds.midY)
+        toast.autoresizingMask = [.flexibleTopMargin, .flexibleBottomMargin, .flexibleLeftMargin, .flexibleRightMargin]
+        window.addSubview(toast)
+        toast.layoutIfNeeded()
+        dismiss()
+        toast.play(reduce: UIAccessibility.isReduceMotionEnabled)
+        doubleTap()
+        UIAccessibility.post(notification: .announcement, argument: message)
     }
 }
 
@@ -224,10 +169,8 @@ private final class SuccessToast: UIView {
         layer.shadowRadius = 18
         layer.shadowOffset = CGSize(width: 0, height: 6)
 
-        let surface = UIVisualEffectView(effect: UIBlurEffect(style: .systemThickMaterial))
-        surface.clipsToBounds = true
-        surface.layer.cornerRadius = 27
-        surface.layer.cornerCurve = .continuous
+        let surface = UIVisualEffectView(effect: UIGlassEffect(style: .regular))
+        surface.cornerConfiguration = .corners(radius: .fixed(27))
         surface.translatesAutoresizingMaskIntoConstraints = false
         addSubview(surface)
 
@@ -280,7 +223,7 @@ private final class SuccessToast: UIView {
 
     required init?(coder: NSCoder) { nil }
 
-    func play(panel: UIView?, destination: CGRect?, reduce: Bool) {
+    func play(reduce: Bool) {
         let length = UIAccessibility.isVoiceOverRunning || traitCollection.preferredContentSizeCategory.isAccessibilityCategory
             ? 2.05 : SuccessTiming.duration
         // One clock for the material, label, pen and feathered eraser. The
@@ -305,14 +248,10 @@ private final class SuccessToast: UIView {
         }
         CATransaction.begin()
         CATransaction.setCompletionBlock { [weak self] in
-            panel?.removeFromSuperview()
             self?.removeFromSuperview()
             // Widget and reminder refreshes can be relatively expensive.
             // Do not compete with the return animation on the main thread.
             Task { await AppCoordinator.shared.refreshAll() }
-        }
-        if let panel, let destination {
-            returnEditor(panel, to: destination, duration: length)
         }
         animate(layer, "opacity", [0, 1, 1, 0], [0, 0.125, 0.82, 1])
         if !reduce {
@@ -324,13 +263,5 @@ private final class SuccessToast: UIView {
             animate(wipe, "locations", [visible, visible, feather, erased], [0, 0.74, 0.87, 1])
         }
         CATransaction.commit()
-    }
-
-    private func returnEditor(_ panel: UIView, to target: CGRect, duration: TimeInterval) {
-        // The snapshot stays full size. A single circular front travels
-        // back to the toolbar without shrinking or warping the form.
-        let reveal = CourseReveal()
-        reveal.attach(to: panel, center: panel.convert(target.centerPoint, from: panel.window))
-        reveal.animate(from: 1, to: 0, duration: duration)
     }
 }

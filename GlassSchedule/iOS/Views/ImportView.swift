@@ -4,8 +4,6 @@ import SwiftUI
 
 struct ImportView: View {
     let feedback: AdditionFeedback
-    let returnFrame: CGRect?
-    var cover: CourseCoverActions? = nil
     @Namespace private var motion
     @Environment(\.accessibilityReduceMotion) private var reduce
     @Environment(\.dismiss) private var dismiss
@@ -59,7 +57,7 @@ struct ImportView: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(L.t("关闭"), systemImage: "xmark", role: .close) {
                         ClassioTouch.action()
-                        if let cover { cover.close() } else { dismiss() }
+                        dismiss()
                     }
                     .accessibilityIdentifier("cancelImport")
                 }
@@ -112,8 +110,7 @@ struct ImportView: View {
 
     // MARK: - 选择来源
 
-    // The opening frame and the interactive rows share the current language.
-    enum Source: CaseIterable {
+    private enum Source {
         case screenshot, file, text
 
         var label: (icon: String, title: String, detail: String) {
@@ -136,14 +133,17 @@ struct ImportView: View {
                         PhotosPicker(selection: $photoItem, matching: .images, preferredItemEncoding: .current) {
                             sourceRow(.screenshot)
                         }
+                        .glassStage(0)
                         Button { ClassioTouch.action(); showFileImporter = true } label: {
                             sourceRow(.file)
                         }
+                        .glassStage(1)
                         Button { ClassioTouch.action(); showPaste = true } label: {
                             sourceRow(.text)
                         }
+                        .glassStage(2)
                         .accessibilityIdentifier("pasteTable")
-                        .motionSource("paste", in: motion, radius: 22)
+                        .cardZoomSource("paste", in: motion, radius: 22)
                     }
                 }
                 .buttonStyle(CardPress())
@@ -164,7 +164,9 @@ struct ImportView: View {
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .padding(.top, 6)
+                    .glassStage(3)
             }
+            .glassEntrance()
             .padding()
             .animation(reduce ? .easeOut(duration: 0.14) : .smooth(duration: 0.32), value: showProgress)
             .task(id: isProcessing) {
@@ -210,7 +212,11 @@ struct ImportView: View {
         NavigationStack {
             TextEditor(text: $pastedText)
                 .scrollContentBackground(.hidden)
+                .padding(12)
+                .background { FormSurface().clipShape(.rect(cornerRadius: 22)) }
                 .padding()
+                .glassStage(0)
+                .glassEntrance()
                 .background(GlassBackground())
                 .navigationTitle(L.t("粘贴课表文字"))
                 .navigationBarTitleDisplayMode(.inline)
@@ -286,6 +292,8 @@ struct ImportView: View {
                     }
                 }
             }
+            .listRowBackground(FormSurface())
+            .glassStage(0)
 
             if !reviewHints.isEmpty {
                 Section {
@@ -297,6 +305,8 @@ struct ImportView: View {
                 } header: {
                     Text(L.t("请核对"))
                 }
+                .listRowBackground(FormSurface())
+                .glassStage(1)
             }
 
             ForEach(1...7, id: \.self) { day in
@@ -326,6 +336,8 @@ struct ImportView: View {
                             }
                         }
                     }
+                    .listRowBackground(FormSurface())
+                    .glassStage(2)
                 }
             }
 
@@ -338,7 +350,9 @@ struct ImportView: View {
                     photoItem = nil
                 }
             }
+            .listRowBackground(FormSurface())
         }
+        .glassEntrance()
         .scrollContentBackground(.hidden)
     }
 
@@ -493,7 +507,7 @@ struct ImportView: View {
         }
         if !majorName.isEmpty { SharedSettings.defaults.set(majorName, forKey: SharedSettings.Key.defaultMajor) }
         saved = true
-        feedback.committed(to: returnFrame, dismiss: cover?.dismiss ?? dismiss)
+        feedback.committed(dismiss: dismiss)
     }
 }
 

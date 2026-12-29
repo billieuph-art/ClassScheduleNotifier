@@ -22,9 +22,12 @@ struct ClassioPrivacyView: View {
                         Text(sections[index].0).font(.headline).accessibilityAddTraits(.isHeader)
                         Text(sections[index].1).lineSpacing(4)
                     }
+                    .glassStage(min(index, 3))
                 }
                 Link(L.t("联系技术支持"), destination: URL(string: "mailto:billieuph@gmail.com")!)
+                    .buttonStyle(.glass)
             }
+            .glassEntrance()
             .textSelection(.enabled)
             .padding()
         }

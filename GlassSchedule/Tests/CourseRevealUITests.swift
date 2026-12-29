@@ -97,4 +97,53 @@ final class CourseRevealUITests: XCTestCase {
         drag(0.01, 0.51, to: 0.85, 0.51)
         visible(toolbar)
     }
+
+    /// This also exercises the return from an editor with a cancelled gesture.
+    /// It reads the fixture installed on the test device without writing to it.
+    func testVisibleCardsKeepTheirPositions() throws {
+        app.tabBars.buttons["课表"].tap()
+        let cards = app.buttons.matching(identifier: "weekCourse")
+        try XCTSkipUnless(cards.firstMatch.waitForExistence(timeout: 3), "Needs a course in this week")
+        let viewport = app.frame.insetBy(dx: 0, dy: 105)
+        let displayed = cards.allElementsBoundByIndex.filter { $0.isHittable && viewport.contains($0.frame) }
+        try XCTSkipIf(displayed.isEmpty, "Needs a fully visible card")
+        let cancel = app.buttons["cancelCourse"]
+        let field = app.textFields["courseName"]
+        for card in [displayed.first, displayed.last].compactMap({ $0 }) {
+            let frame = card.frame
+            let label = card.label
+            card.tap()
+            visible(field)
+            let name = try XCTUnwrap(field.value as? String)
+            XCTAssertFalse(name.isEmpty)
+            XCTAssertTrue(label.contains(name))
+            drag(0.5, 0.09, to: 0.5, 0.165)
+            visible(cancel)
+            XCTAssertEqual(field.value as? String, name)
+            cancel.tap()
+            visible(card)
+            XCTAssertEqual(card.frame, frame)
+            XCTAssertEqual(card.label, label)
+        }
+    }
+
+    func testRepeatedImportEntryPoints() throws {
+        let empty = app.buttons["importEmpty"]
+        try XCTSkipUnless(empty.waitForExistence(timeout: 3), "Needs an empty timetable")
+        let emptyFrame = empty.frame
+        let toolbar = app.buttons["importToolbar"]
+        let toolbarFrame = toolbar.frame
+        for entry in [empty, toolbar, empty] {
+            visible(entry)
+            entry.tap()
+            visible(app.buttons["pasteTable"])
+            let close = app.buttons["cancelImport"]
+            visible(close)
+            close.tap()
+            visible(empty)
+            visible(toolbar)
+            XCTAssertEqual(empty.frame, emptyFrame)
+            XCTAssertEqual(toolbar.frame, toolbarFrame)
+        }
+    }
 }
