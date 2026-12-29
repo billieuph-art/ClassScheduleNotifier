@@ -4,7 +4,7 @@ import SwiftUI
 struct CourseEditorView: View {
     private let course: Course?
     private let returnFrame: CGRect?
-    private let closeEditor: (() -> Void)?
+    private let cover: CourseCoverActions?
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var context
@@ -31,8 +31,8 @@ struct CourseEditorView: View {
     private let slots = SharedSettings.periodSlots
 
     init(course: Course?, feedback: AdditionFeedback, returnFrame: CGRect? = nil,
-         closeEditor: (() -> Void)? = nil) {
-        self.closeEditor = closeEditor
+         cover: CourseCoverActions? = nil) {
+        self.cover = cover
         self.feedback = feedback
         self.returnFrame = returnFrame
         self.course = course
@@ -148,7 +148,7 @@ struct CourseEditorView: View {
 
     private func close() {
         ClassioTouch.action()
-        if let closeEditor { closeEditor() } else { dismiss() }
+        if let cover { cover.close() } else { dismiss() }
     }
 
     private func applySlotTime(_ period: Int, isStart: Bool) {
@@ -207,7 +207,7 @@ struct CourseEditorView: View {
         if course == nil { context.insert(target) }
         guard persist() else { return }
         if course == nil {
-            feedback.committed(to: returnFrame, dismiss: dismiss)
+            feedback.committed(to: returnFrame, dismiss: cover?.dismiss ?? dismiss)
         } else {
             close()
             Task { await AppCoordinator.shared.refreshAll() }

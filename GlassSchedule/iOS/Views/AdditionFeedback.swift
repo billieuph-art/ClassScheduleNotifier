@@ -62,9 +62,17 @@ final class AdditionOrigin {
 
     var frame: CGRect? {
         guard let view, let window = view.window else { return nil }
-        let rect = view.convert(view.bounds, to: window)
-        guard !rect.isEmpty, window.bounds.contains(rect.centerPoint) else { return nil }
-        return rect
+        // A scrolled or very tall card may be tappable even when its
+        // geometric midpoint is offscreen. Use the portion still visible.
+        var rect = view.convert(view.bounds, to: window).intersection(window.bounds)
+        var parent = view.superview
+        while let container = parent, container !== window {
+            if container.clipsToBounds {
+                rect = rect.intersection(container.convert(container.bounds, to: window))
+            }
+            parent = container.superview
+        }
+        return rect.isEmpty || rect.isNull ? nil : rect
     }
 }
 
@@ -153,8 +161,8 @@ final class AdditionFeedback {
         }
     }
 
-    /// The store has committed. The system still owns the opening and
-    /// interactive cancel transitions. Only a successful return uses this clock.
+    /// A successful save dismisses the live cover under its snapshot.
+    /// The return to the toolbar and the check mark share the same clock.
     func committed(to destination: CGRect?, dismiss: DismissAction) {
         guard let window = editor.view?.window else {
             dismiss()
@@ -170,7 +178,6 @@ final class AdditionFeedback {
             // the cover. The snapshot stays in memory only for the transition.
             let crop = UIView(frame: frame)
             crop.clipsToBounds = true
-            crop.layer.cornerCurve = .continuous
             crop.layer.zPosition = 99
             snapshot.frame = crop.bounds
             crop.addSubview(snapshot)
@@ -180,7 +187,7 @@ final class AdditionFeedback {
         let message = L.t("添加成功")
         let toast = SuccessToast(message: message)
         window.endEditing(true)
-        // Hold the still frame over the native dismissal. Starting the arc
+        // Hold the still frame over the native dismissal. Starting the reveal
         // before the cover is gone would expose a second copy underneath.
         pendingReturn = { [weak self] in
             toast.widthAnchor.constraint(lessThanOrEqualToConstant: window.bounds.width * 0.84).isActive = true
@@ -320,40 +327,10 @@ private final class SuccessToast: UIView {
     }
 
     private func returnEditor(_ panel: UIView, to target: CGRect, duration: TimeInterval) {
-        let start = panel.layer.position
-        let end = target.centerPoint
-        let bounds = panel.bounds
-        let width = min(60, max(44, target.width))
-        let scale = width / bounds.width
-        // A single continuous arc, ending exactly at the toolbar control.
-        // Crop the snapshot to a circle while scaling it uniformly, so text
-        // never stretches to fit the shape of the button.
-        let motion = CAKeyframeAnimation(keyPath: "position")
-        let arc = UIBezierPath()
-        arc.move(to: start)
-        arc.addQuadCurve(to: end, controlPoint: CGPoint(x: start.x + (end.x - start.x) * 0.73,
-                                                       y: start.y + (end.y - start.y) * 0.32))
-        motion.path = arc.cgPath
-        let zoom = CABasicAnimation(keyPath: "transform.scale")
-        zoom.fromValue = 1
-        zoom.toValue = scale
-        let crop = CABasicAnimation(keyPath: "bounds")
-        crop.fromValue = bounds
-        crop.toValue = bounds.insetBy(dx: 0, dy: (bounds.height - bounds.width) / 2)
-        let radius = CABasicAnimation(keyPath: "cornerRadius")
-        radius.fromValue = min(40, bounds.width * 0.1)
-        radius.toValue = bounds.width / 2
-        let fade = CAKeyframeAnimation(keyPath: "opacity")
-        fade.keyTimes = [0, 0.6, 0.9, 1]
-        fade.values = [1, 1, 0.68, 0]
-        let group = CAAnimationGroup()
-        let tracks: [CAAnimation] = [motion, zoom, crop, radius, fade]
-        for track in tracks { track.duration = duration }
-        group.animations = tracks
-        group.duration = duration
-        group.timingFunction = CAMediaTimingFunction(controlPoints: 0.19, 0.55, 0.16, 1)
-        group.isRemovedOnCompletion = false
-        group.fillMode = .both
-        panel.layer.add(group, forKey: "returnToButton")
+        // The snapshot stays full size. A single circular front travels
+        // back to the toolbar without shrinking or warping the form.
+        let reveal = CourseReveal()
+        reveal.attach(to: panel, center: panel.convert(target.centerPoint, from: panel.window))
+        reveal.animate(from: 1, to: 0, duration: duration)
     }
 }

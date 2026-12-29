@@ -12,39 +12,13 @@ struct WeekView: View {
     @State private var today = Date.now
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var week: Int?
-    @Namespace private var motion
     @Environment(\.accessibilityReduceMotion) private var reduce
-    @State private var editor: Editor?
+    @State private var editor: CourseRoute?
     @State private var feedback = AdditionFeedback()
     @State private var forward = true
 
-    private enum Source: Hashable {
-        case add
-        case course(UUID, Int)
-    }
-
-    private struct Editor: Identifiable {
-        let id: Source
-        let course: Course?
-        var returnFrame: CGRect? = nil
-        var card: CourseCardSource? = nil
-    }
-
-    private func edit(_ course: Course, from card: CourseCardSource) {
-        guard editor == nil else { return }
-        ClassioTouch.action()
-        let id = Source.course(course.id, displayedWeek)
-        guard !reduce, let bounds = card.origin.frame else {
-            editor = Editor(id: id, course: course)
-            return
-        }
-        // The live editor owns the reveal and return. Do not also slide
-        // the full-screen cover over the card.
-        var transaction = Transaction(animation: nil)
-        transaction.disablesAnimations = true
-        withTransaction(transaction) {
-            editor = Editor(id: id, course: course, returnFrame: bounds, card: card)
-        }
+    private func edit(_ course: Course, from origin: AdditionOrigin) {
+        CourseRoute.present(.edit(course), from: origin, reduce: reduce, in: $editor)
     }
 
     private func selectWeek(_ value: Int?) {
@@ -109,29 +83,13 @@ struct WeekView: View {
             .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in today = .now }
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button(L.t("添加课程"), systemImage: "plus") {
-                        guard editor == nil else { return }
-                        ClassioTouch.action()
-                        editor = Editor(id: .add, course: nil, returnFrame: feedback.origin.frame)
+                    CourseToolbarButton(title: L.t("添加课程"), symbol: "plus", origin: feedback.origin) {
+                        CourseRoute.present(.add, from: feedback.origin, reduce: reduce, in: $editor)
                     }
                     .accessibilityIdentifier("addCourse")
-                    .background(feedback.origin.marker)
-                    .matchedTransitionSource(id: Source.add, in: motion)
                 }
             }
-            .fullScreenCover(item: $editor, onDismiss: feedback.coverDidDismiss) { target in
-                if let course = target.course, let card = target.card, let start = target.returnFrame {
-                    CourseCardPresentation(course: course, feedback: feedback, source: card, start: start)
-                        .ignoresSafeArea()
-                        .presentationBackground(.clear)
-                        .interactiveDismissDisabled()
-                } else if let course = target.course {
-                    CourseEditorView(course: course, feedback: feedback)
-                } else {
-                    CourseEditorView(course: nil, feedback: feedback, returnFrame: target.returnFrame)
-                        .motionDestination(target.id, in: motion)
-                }
-            }
+            .courseCover(item: $editor, feedback: feedback)
         }
     }
 
@@ -146,7 +104,7 @@ struct WeekView: View {
                         Text(L.day(day) + " · " + dateText(for:day)).font(.headline)
                         if daily.isEmpty { Text("—") }
                         ForEach(daily) { course in
-                            WeekCourseButton(radius: 14, open: { edit(course, from: $0) }) {
+                            CourseSourceButton(identifier: "weekCourse", open: { edit(course, from: $0) }) {
                                 VStack(alignment:.leading) {
                                     Text(course.name).bold()
                                     Text(course.snapshot.timeText)
@@ -256,7 +214,7 @@ struct WeekView: View {
                 let end = resolvedEnd(course)
                 let top = CGFloat(start - startMinute) * metrics.pointsPerMinute
                 let height = max(26, CGFloat(max(1, end - start)) * metrics.pointsPerMinute - 3)
-                WeekCourseButton(radius: 10, open: { edit(course, from: $0) }) {
+                CourseSourceButton(identifier: "weekCourse", open: { edit(course, from: $0) }) {
                     Color.clear
                         .frame(width: max(28, metrics.columnWidth - 4), height: height)
                         .glassEffect(.regular.tint(Color(hex: course.colorHex).opacity(0.55)).interactive(),

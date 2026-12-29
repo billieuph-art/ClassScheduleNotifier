@@ -4,33 +4,22 @@ import SwiftUI
 struct TodayView: View {
     @Query(sort: [SortDescriptor(\Course.startMinutes)]) private var courses: [Course]
     @AppStorage(SharedSettings.Key.semesterStart, store: SharedSettings.defaults) private var semesterStartRaw: Double = 0
-    @Namespace private var motion
-    @State private var destination: Destination?
+    @Environment(\.accessibilityReduceMotion) private var reduce
+    @State private var destination: CourseRoute?
     @State private var feedback = AdditionFeedback()
+    @State private var emptyOrigin = AdditionOrigin()
 
-    private enum Source: Hashable {
-        case toolbar, empty, hero(UUID), today(UUID), tomorrow(UUID)
-    }
-    private struct Destination: Identifiable {
-        let id: Source
-        var course: Course? = nil
-        var returnFrame: CGRect? = nil
-    }
-
-    private func edit(_ occurrence: ClassOccurrence, from source: Source) {
+    private func edit(_ occurrence: ClassOccurrence, from origin: AdditionOrigin) {
         guard let course = courses.first(where: { $0.id == occurrence.course.id }) else { return }
-        ClassioTouch.action()
-        destination = Destination(id: source, course: course)
+        CourseRoute.present(.edit(course), from: origin, reduce: reduce, in: $destination)
     }
 
-    private func card(_ item: ClassOccurrence, from source: Source, highlighted: Bool = false) -> some View {
-        Button { edit(item, from: source) } label: {
+    private func card(_ item: ClassOccurrence, today: Bool, highlighted: Bool = false) -> some View {
+        CourseSourceButton(identifier: today ? "todayCourse" : "tomorrowCourse",
+                           open: { edit(item, from: $0) }) {
             CourseCard(occurrence: item, highlighted: highlighted)
                 .contentShape(.rect(cornerRadius: 22))
         }
-        .buttonStyle(CardPress())
-        .accessibilityIdentifier(source == .today(item.course.id) ? "todayCourse" : "tomorrowCourse")
-        .motionSource(source, in: motion, radius: 22)
     }
 
     private var semesterStart: Date { Date(timeIntervalSinceReferenceDate: semesterStartRaw) }
@@ -51,22 +40,20 @@ struct TodayView: View {
                             emptyState
                         } else {
                             if let next {
-                                let source = Source.hero(next.course.id)
-                                NextClassHero(occurrence: next, now: context.date) { edit(next, from: source) }
-                                    .motionSource(source, in: motion, radius: 28)
+                                NextClassHero(occurrence: next, now: context.date) { edit(next, from: $0) }
                             }
                             SectionHeader(title: today.isEmpty ? L.t("今天没有课") : L.t("今天 · {0} 节课", today.count))
                             GlassEffectContainer(spacing: 10) {
                                 VStack(spacing: 10) {
                                     ForEach(today) { occurrence in
-                                        card(occurrence, from: .today(occurrence.course.id), highlighted: occurrence.id == next?.id)
+                                        card(occurrence, today: true, highlighted: occurrence.id == next?.id)
                                     }
                                 }
                             }
                             if !tomorrow.isEmpty {
                                 SectionHeader(title: L.t("明天 · {0} 节课", tomorrow.count))
                                 VStack(spacing: 10) {
-                                    ForEach(tomorrow) { card($0, from: .tomorrow($0.course.id)) }
+                                    ForEach(tomorrow) { card($0, today: false) }
                                 }
                             }
                         }
@@ -78,19 +65,13 @@ struct TodayView: View {
             .navigationTitle(L.t("今天"))
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button(L.t("导入课表"), systemImage: "square.and.arrow.down") { ClassioTouch.action(); destination = Destination(id: .toolbar, returnFrame: feedback.origin.frame) }
-                        .accessibilityIdentifier("importToolbar")
-                        .background(feedback.origin.marker)
-                        .matchedTransitionSource(id: Source.toolbar, in: motion)
+                    CourseToolbarButton(title: L.t("导入课表"), symbol: "square.and.arrow.down", origin: feedback.origin) {
+                        CourseRoute.present(.importTable, from: feedback.origin, reduce: reduce, in: $destination)
+                    }
+                    .accessibilityIdentifier("importToolbar")
                 }
             }
-            .fullScreenCover(item: $destination, onDismiss: feedback.coverDidDismiss) { target in
-                Group {
-                    if let course = target.course { CourseEditorView(course: course, feedback: feedback) }
-                    else { ImportView(feedback: feedback, returnFrame: target.returnFrame) }
-                }
-                .motionDestination(target.id, in: motion)
-            }
+            .courseCover(item: $destination, feedback: feedback)
         }
     }
 
@@ -110,9 +91,8 @@ struct TodayView: View {
             ContentUnavailableView(L.t("还没有课程"), systemImage: "calendar.badge.plus",
                                    description: Text(L.t("用截图、PDF 或日历文件导入课程表，也可以手动添加。")))
             Button {
-                guard destination == nil else { return }
-                ClassioTouch.action()
-                destination = Destination(id: .empty, returnFrame: feedback.origin.frame)
+                CourseRoute.present(.importTable, from: emptyOrigin, reduce: reduce, in: $destination,
+                                    successFrame: feedback.origin.frame)
             } label: {
                 Label(L.t("导入课程表"), systemImage: "doc.viewfinder")
                     .font(.body.weight(.medium))
@@ -126,9 +106,7 @@ struct TodayView: View {
             }
             .buttonStyle(CardPress())
             .accessibilityIdentifier("importEmpty")
-            // A second, fixed-radius transition mask clips the ends of the
-            // resting capsule. Use its own silhouette throughout the zoom.
-            .matchedTransitionSource(id: Source.empty, in: motion)
+            .background(emptyOrigin.marker)
         }
         .padding(.vertical, 40)
     }
@@ -137,7 +115,7 @@ struct TodayView: View {
 struct NextClassHero: View {
     let occurrence: ClassOccurrence
     let now: Date
-    let open: () -> Void
+    let open: (AdditionOrigin) -> Void
     @State private var activityMessage: String?
     @State private var starting = false
 
@@ -145,7 +123,7 @@ struct NextClassHero: View {
         let course = occurrence.course
         let ongoing = occurrence.isOngoing(at: now)
         VStack(alignment: .leading, spacing: 12) {
-            Button(action: open) {
+            CourseSourceButton(identifier: "nextCourse", open: open) {
                 VStack(alignment: .leading, spacing: 12) {
                     ViewThatFits(in: .horizontal) {
                         HStack {
@@ -192,7 +170,6 @@ struct NextClassHero: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(.rect)
             }
-            .buttonStyle(CardPress())
 
             Button(starting ? L.t("开启中…") : L.t("在灵动岛显示倒计时"), systemImage: "timer") {
                 ClassioTouch.action()

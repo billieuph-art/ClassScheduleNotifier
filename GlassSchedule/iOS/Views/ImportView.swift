@@ -5,6 +5,7 @@ import SwiftUI
 struct ImportView: View {
     let feedback: AdditionFeedback
     let returnFrame: CGRect?
+    var cover: CourseCoverActions? = nil
     @Namespace private var motion
     @Environment(\.accessibilityReduceMotion) private var reduce
     @Environment(\.dismiss) private var dismiss
@@ -56,8 +57,11 @@ struct ImportView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(L.t("关闭"), systemImage: "xmark", role: .close) { ClassioTouch.action(); dismiss() }
-                        .accessibilityIdentifier("cancelImport")
+                    Button(L.t("关闭"), systemImage: "xmark", role: .close) {
+                        ClassioTouch.action()
+                        if let cover { cover.close() } else { dismiss() }
+                    }
+                    .accessibilityIdentifier("cancelImport")
                 }
                 if outcome != nil {
                     ToolbarItem(placement: .confirmationAction) {
@@ -108,19 +112,35 @@ struct ImportView: View {
 
     // MARK: - 选择来源
 
+    // The opening frame and the interactive rows share the current language.
+    enum Source: CaseIterable {
+        case screenshot, file, text
+
+        var label: (icon: String, title: String, detail: String) {
+            switch self {
+            case .screenshot:
+                ("photo.on.rectangle.angled", L.t("从截图导入"), L.t("教务系统、App 里的课表截图"))
+            case .file:
+                ("doc.richtext", L.t("从文件导入"), L.t("PDF、图片、ICS 日历、CSV、TXT、HTML"))
+            case .text:
+                ("doc.on.clipboard", L.t("粘贴文字"), L.t("从网页或聊天里复制的课表文字"))
+            }
+        }
+    }
+
     private var sourcePicker: some View {
         ScrollView {
             VStack(spacing: 14) {
                 GlassEffectContainer(spacing: 14) {
                     VStack(spacing: 14) {
                         PhotosPicker(selection: $photoItem, matching: .images, preferredItemEncoding: .current) {
-                            sourceRow("photo.on.rectangle.angled", L.t("从截图导入"), L.t("教务系统、App 里的课表截图"))
+                            sourceRow(.screenshot)
                         }
                         Button { ClassioTouch.action(); showFileImporter = true } label: {
-                            sourceRow("doc.richtext", L.t("从文件导入"), L.t("PDF、图片、ICS 日历、CSV、TXT、HTML"))
+                            sourceRow(.file)
                         }
                         Button { ClassioTouch.action(); showPaste = true } label: {
-                            sourceRow("doc.on.clipboard", L.t("粘贴文字"), L.t("从网页或聊天里复制的课表文字"))
+                            sourceRow(.text)
                         }
                         .accessibilityIdentifier("pasteTable")
                         .motionSource("paste", in: motion, radius: 22)
@@ -170,8 +190,9 @@ struct ImportView: View {
         return L.t("此机型无 Apple 智能，将使用本机 Vision OCR + 本地规则识别（可正常导入截图）。")
     }
 
-    private func sourceRow(_ symbol: String, _ title: String, _ subtitle: String) -> some View {
-        HStack(spacing: 16) {
+    private func sourceRow(_ source: Source) -> some View {
+        let (symbol, title, subtitle) = source.label
+        return HStack(spacing: 16) {
             Image(systemName: symbol).font(.title2).frame(width: 40)
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).font(.headline)
@@ -472,7 +493,7 @@ struct ImportView: View {
         }
         if !majorName.isEmpty { SharedSettings.defaults.set(majorName, forKey: SharedSettings.Key.defaultMajor) }
         saved = true
-        feedback.committed(to: returnFrame, dismiss: dismiss)
+        feedback.committed(to: returnFrame, dismiss: cover?.dismiss ?? dismiss)
     }
 }
 

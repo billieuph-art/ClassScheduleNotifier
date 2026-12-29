@@ -137,6 +137,23 @@ enum LiveOCRCandidateTests {
                 $0.canCommit && $0.isIncluded
             }, "mixed week fields: " + text)
         }
+        // Rejecting a short title as a person's name used to lose the entire table.
+        let historyRows = await ScheduleImporter.parse(ExtractedDocument(plainText: """
+        星期一|08:00-09:35|建筑制图|教室 A101|1-30周
+        星期四|08:00-09:35|设计史|教室 A104|1-30周
+        週五|09:50-11:25|設計史|課室 B205|1-8週(單週)
+        星期日|15:30-17:05|程序设计|教室 A107|1-30周
+        """))
+        let history = historyRows.previewDrafts
+        check(history.map(\.name) == ["建筑制图", "设计史", "設計史", "程序设计"] &&
+              history.map(\.weekday) == [1, 4, 5, 7] && history.allSatisfy { $0.isIncluded && $0.canCommit },
+              "short design history titles keep all pasted rows")
+        check(history.contains { $0.name == "设计史" && $0.classroom == "A104" &&
+                  $0.startMinutes == 480 && $0.endMinutes == 575 && $0.weeks == Array(1...30) } &&
+              history.contains { $0.name == "設計史" && $0.classroom == "B205" && $0.weeks == [1, 3, 5, 7] },
+              "short titles preserve clock, room and recurrence in both scripts")
+        check(OCRCleanup.looksLikePersonNameOnly("张小史") && OCRCleanup.isBogusCourseName("教师：甲"),
+              "a suffix alone cannot turn a name or teacher label into a subject")
         let outOfRange = await ScheduleImporter.parse(ExtractedDocument(plainText: "周二|08:00-09:35|Physics|教室 A101|第31周"))
         check(outOfRange.previewDrafts.count == 1 && outOfRange.previewDrafts.allSatisfy { !$0.canCommit && !$0.isIncluded },
               "out-of-range pasted weeks must not become weekly")

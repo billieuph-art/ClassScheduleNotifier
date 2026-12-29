@@ -127,10 +127,17 @@ enum OCRCleanup {
         return t
     }
 
-    /// 像人名、不像课名（王芳 / 张健 / 李明）。
     static func isShortSubject(_ text: String) -> Bool {
         // Compact academic titles share the length of an East Asian name.
         // Keep the person filter for unrelated text and protect academic terminology.
+        // A final 史 alone is ambiguous. Match complete discipline names.
+        switch text {
+        case "设计史", "設計史", "艺术史", "藝術史", "芸術史", "美术史", "美術史",
+             "音乐史", "音樂史", "音楽史", "文学史", "文學史", "世界史":
+            return true
+        default:
+            break
+        }
         if text.range(of: #"^(?:[\p{Han}]{2}[学學]|微?[積积]分|微分|[幾几]何|代[數数]|[統统][計计]|[數数][論论]|[美音]術|[法心物地]理)$"#,
                       options: .regularExpression) != nil {
             return true
@@ -138,6 +145,7 @@ enum OCRCleanup {
         return ["語文","语文","班會","班会","家政","童軍","童军","公民","輔導","辅导","数学","數學","国語","國語","英語","物理","化学","化學","生物","歴史","歷史","地理","音楽","音樂","美術","体育","體育","理科","社会","情報","経済","法学","수학","영어","과학","물리","국어","화학","음악","미술","역사","체육","채플","PE","EF","IT","AI"].contains(text)
     }
 
+    /// 过滤孤立的人名，保留常见的短课名。
     static func looksLikePersonNameOnly(_ raw: String) -> Bool {
         let t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             .replacingOccurrences(of: "老师|教授", with: "", options: .regularExpression)
