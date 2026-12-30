@@ -14,8 +14,8 @@ concurrency:
 
 jobs:
   publish:
-    if: github.repository == 'billieuph-art/ClassScheduleNotifier' && github.event.before == 'ef5af4ebf4a37063656563e4e45850c6a268216f'
-    runs-on: ubuntu-24.04-arm
+    if: github.repository == 'billieuph-art/ClassScheduleNotifier' && github.event.before == 'a1218046d66de09f33d55c950be9c91a820e3f7e'
+    runs-on: macos-26
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -27,11 +27,11 @@ jobs:
         run: |
           set -euo pipefail
           gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GITHUB_REPOSITORY/git/blobs/cd50dd919bda5f1389f015b4342b2222d4b3ae03" > Classio-2.1-41.bundle
-          echo '406d173c6d55130a8fdf59f0cab796c225d3cc2aa25723497f2011e737abafcc  Classio-2.1-41.bundle' | sha256sum -c -
+          echo '406d173c6d55130a8fdf59f0cab796c225d3cc2aa25723497f2011e737abafcc  Classio-2.1-41.bundle' | shasum -a 256 -c -
           gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GITHUB_REPOSITORY/git/blobs/d12451f11959a193ccda9ee10c15f7861513f4be" > GlassSchedule-sideload-lite.ipa
-          echo '8f99e618e0797a5e8fa37f0c1ba5d36813dae93f804e177a3791607c21de12eb  GlassSchedule-sideload-lite.ipa' | sha256sum -c -
+          echo '8f99e618e0797a5e8fa37f0c1ba5d36813dae93f804e177a3791607c21de12eb  GlassSchedule-sideload-lite.ipa' | shasum -a 256 -c -
           gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GITHUB_REPOSITORY/git/blobs/b21fe2f3170574dd42cd3986741ca95c88906c84" > GlassSchedule-sideload.ipa
-          echo '5af29f9134ee6fed38f352962aba8622706c0bba13c27acadda5942e6c3bfd39  GlassSchedule-sideload.ipa' | sha256sum -c -
+          echo '5af29f9134ee6fed38f352962aba8622706c0bba13c27acadda5942e6c3bfd39  GlassSchedule-sideload.ipa' | shasum -a 256 -c -
           cat >verify-source.py <<'END_41_INPUT'
           import hashlib, http.client, json, os, pathlib, plistlib, subprocess, urllib.parse, zipfile
 
@@ -128,7 +128,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = 'ef5af4ebf4a37063656563e4e45850c6a268216f'
+          test "$(git rev-parse HEAD^)" = 'a1218046d66de09f33d55c950be9c91a820e3f7e'
           test "$(git diff --name-only HEAD^ HEAD)" = '.github/workflows/publish-classio-2.1-41.yml'
           test "$(git ls-remote origin refs/heads/ops/classio-2.1-41 | cut -f1)" = "$GITHUB_SHA"
           test "$(git ls-remote origin refs/heads/release/classio-2.0 | cut -f1)" = 'e028dcef17c2eae234f29af3f0d426809ac06cd3'
