@@ -18,6 +18,7 @@ struct WeekView: View {
     @State private var week: Int?
     @Environment(\.accessibilityReduceMotion) private var reduce
     @Namespace private var motion
+    @State private var toolbarZoom = ToolbarZoom()
     @State private var editor: Editor?
 
     private enum Source: Hashable {
@@ -43,6 +44,11 @@ struct WeekView: View {
             editor = Editor(id: .add)
         }
         ClassioTouch.action()
+    }
+
+    private func releaseOrigin() {
+        guard origin != nil else { return }
+        withAnimation(reduce ? nil : .smooth(duration: 0.2)) { origin = nil }
     }
 
     private func courseButton<Label: View>(_ course: CourseSnapshot, radius: CGFloat, @ViewBuilder label: () -> Label) -> some View {
@@ -109,7 +115,7 @@ struct WeekView: View {
                 .padding(.bottom, 20)
             }
             .glassEntrance()
-            .background(GlassBackground())
+            .containerBackground(.clear, for: .navigation)
             .navigationTitle(L.t("课表"))
             .onChange(of: scenePhase) { _, phase in
                 if phase == .active { today = .now }
@@ -118,21 +124,30 @@ struct WeekView: View {
             .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in today = .now }
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button { present() } label: {
-                        ToolbarZoomLabel(symbol: "plus", source: Source.add, space: motion)
+                    ToolbarGlassButton(zoom: toolbarZoom, symbol: "plus",
+                                       title: L.t("添加课程"), identifier: "addCourse") {
+                        present()
                     }
-                    .accessibilityLabel(L.t("添加课程"))
-                    .accessibilityIdentifier("addCourse")
                 }
+                .sharedBackgroundVisibility(.hidden)
             }
             .fullScreenCover(item: $editor, onDismiss: {
-                withAnimation(reduce ? nil : .smooth(duration: 0.2)) { origin = nil }
+                toolbarZoom.restore()
+                releaseOrigin()
                 feedback.editorDidDismiss()
             }) { target in
                 CourseEditorView(course: target.course, feedback: feedback)
+                    .background {
+                        if !reduce && (target.id == .add || target.course != nil) {
+                            ZoomTransition(toolbar: target.id == .add ? toolbarZoom : nil,
+                                           onLanding: releaseOrigin)
+                                .frame(width: 0, height: 0)
+                        }
+                    }
                     .motionDestination(target.id, in: motion)
             }
         }
+        .toolbarZoomSource(Source.add, rect: toolbarZoom.rect, in: motion)
     }
 
     private func weekPage(_ courses: [CourseSnapshot]) -> some View {

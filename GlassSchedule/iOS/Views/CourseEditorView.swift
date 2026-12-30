@@ -26,12 +26,12 @@ struct CourseEditorView: View {
     @State private var notes = ""
     @State private var confirmDelete = false
 
-    private let slots = SharedSettings.periodSlots
+    private let slots: [PeriodSlot]
 
     init(course: Course?, feedback: AdditionFeedback) {
         self.feedback = feedback
         self.course = course
-        let slots = SharedSettings.periodSlots
+        slots = SharedSettings.periodSlots
         guard let course else {
             let initial = PeriodTable.initialInterval(in: slots)
             _startPeriod = State(initialValue: initial.first)

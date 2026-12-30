@@ -5,9 +5,10 @@ struct TodayView: View {
     @Query(sort: [SortDescriptor(\Course.startMinutes)]) private var courses: [Course]
     @AppStorage(SharedSettings.Key.semesterStart, store: SharedSettings.defaults) private var semesterStartRaw: Double = 0
     @Namespace private var motion
+    @State private var toolbarZoom = ToolbarZoom()
     @State private var destination: Destination?
     @State private var feedback = AdditionFeedback()
-    @State private var fromEmptyState = false
+    @State private var importOrigin: Source?
     @Environment(\.accessibilityReduceMotion) private var reduce
     // Preserve the actual row and hero that were tapped through dismissal.
     // Editing a time, deleting the class or a timer tick can replace either.
@@ -22,10 +23,15 @@ struct TodayView: View {
     }
 
     private func edit(_ occurrence: ClassOccurrence, from source: Source, at date: Date) {
-        guard destination == nil, origin == nil, let course = courses.first(where: { $0.id == occurrence.course.id }) else { return }
+        guard destination == nil, origin == nil, importOrigin == nil, let course = courses.first(where: { $0.id == occurrence.course.id }) else { return }
         ClassioTouch.action()
         origin = (date, courses.map(\.snapshot))
         destination = Destination(id: source, course: course)
+    }
+
+    private func releaseOrigin() {
+        guard origin != nil else { return }
+        withAnimation(reduce ? nil : .smooth(duration: 0.2)) { origin = nil }
     }
 
     private func card(_ item: ClassOccurrence, from source: Source, at date: Date, highlighted: Bool = false) -> some View {
@@ -37,6 +43,16 @@ struct TodayView: View {
         .accessibilityIdentifier(source == .today(item.course.id) ? "todayCourse" : "tomorrowCourse")
         .cardZoomSource(source, in: motion, radius: 22)
     }
+
+    private func startImport(_ source: Source) {
+        guard destination == nil, origin == nil, importOrigin == nil else { return }
+        ClassioTouch.action()
+        importOrigin = source
+        destination = Destination(id: source)
+    }
+
+    // Once the first courses are saved, the empty-state capsule no longer exists.
+    private var useToolbarForReturn: Bool { importOrigin == .empty && !courses.isEmpty }
 
     private var semesterStart: Date { Date(timeIntervalSinceReferenceDate: semesterStartRaw) }
 
@@ -86,35 +102,40 @@ struct TodayView: View {
                 }
             }
             .glassEntrance()
-            .background(GlassBackground())
+            .containerBackground(.clear, for: .navigation)
             .navigationTitle(L.t("今天"))
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        guard destination == nil else { return }
-                        ClassioTouch.action()
-                        destination = Destination(id: .toolbar)
-                    } label: {
-                        // After the first save the empty-state source no longer exists.
-                        let source: Source = fromEmptyState && !courses.isEmpty ? .empty : .toolbar
-                        ToolbarZoomLabel(symbol: "square.and.arrow.down", source: source, space: motion)
+                    ToolbarGlassButton(zoom: toolbarZoom, symbol: "square.and.arrow.down",
+                                       title: L.t("导入课表"), identifier: "importToolbar") {
+                        startImport(.toolbar)
                     }
-                    .accessibilityLabel(L.t("导入课表"))
-                    .accessibilityIdentifier("importToolbar")
                 }
+                .sharedBackgroundVisibility(.hidden)
             }
             .fullScreenCover(item: $destination, onDismiss: {
-                fromEmptyState = false
-                withAnimation(reduce ? nil : .smooth(duration: 0.2)) { origin = nil }
+                toolbarZoom.restore()
+                importOrigin = nil
+                releaseOrigin()
                 feedback.editorDidDismiss()
             }) { target in
                 Group {
                     if let course = target.course { CourseEditorView(course: course, feedback: feedback) }
                     else { ImportView(feedback: feedback) }
                 }
+                .background {
+                    if !reduce && (target.id == .toolbar || target.course != nil) {
+                        ZoomTransition(toolbar: target.id == .toolbar ? toolbarZoom : nil,
+                                       onLanding: releaseOrigin)
+                            .frame(width: 0, height: 0)
+                    }
+                }
                 .motionDestination(target.id, in: motion)
             }
         }
+        // First import removes the empty-state button. Return to the toolbar then.
+        .toolbarZoomSource(useToolbarForReturn ? Source.empty : .toolbar,
+                           rect: toolbarZoom.rect, in: motion)
     }
 
     private func header(date: Date) -> some View {
@@ -133,10 +154,7 @@ struct TodayView: View {
             ContentUnavailableView(L.t("还没有课程"), systemImage: "calendar.badge.plus",
                                    description: Text(L.t("用截图、PDF 或日历文件导入课程表，也可以手动添加。")))
             Button {
-                guard destination == nil else { return }
-                ClassioTouch.action()
-                fromEmptyState = true
-                destination = Destination(id: .empty)
+                startImport(.empty)
             } label: {
                 Label(L.t("导入课程表"), systemImage: "doc.viewfinder")
                     .font(.body.weight(.medium))

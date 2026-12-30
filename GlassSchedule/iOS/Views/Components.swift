@@ -112,7 +112,15 @@ struct GlassBackground: View {
         .transition(.opacity)
         .animation(.easeInOut(duration: reduce ? 0.16 : 0.42), value: theme)
         .ignoresSafeArea()
-        .onAppear { visible = true }
+        // Draw the correct palette immediately. Don't start another per-frame
+        // mesh timeline while UIKit is bringing this surface onto the screen.
+        .task(id: reduce) {
+            visible = false
+            guard !reduce else { return }
+            try? await Task.sleep(for: .milliseconds(520))
+            guard !Task.isCancelled else { return }
+            visible = true
+        }
         .onDisappear { visible = false }
     }
 }

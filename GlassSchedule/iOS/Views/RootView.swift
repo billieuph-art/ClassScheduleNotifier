@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct RootView: View {
     @State private var selection = 0
@@ -7,11 +8,20 @@ struct RootView: View {
 
     var body: some View {
         TabView(selection:$selection.tactile()) {
-            Tab(L.t("今天"), systemImage: "sun.max", value: 0) { TodayView() }
-            Tab(L.t("课表"), systemImage: "calendar", value: 1) { WeekView() }
-            Tab(L.t("复习资料"), systemImage: "photo.stack", value: 2) { MaterialsView() }
-            Tab(L.t("设置"), systemImage: "gearshape", value: 3) { SettingsView() }
+            Tab(L.t("今天"), systemImage: "sun.max", value: 0) {
+                TodayView().background { TabBacking().frame(width: 0, height: 0) }
+            }
+            Tab(L.t("课表"), systemImage: "calendar", value: 1) {
+                WeekView().background { TabBacking().frame(width: 0, height: 0) }
+            }
+            Tab(L.t("复习资料"), systemImage: "photo.stack", value: 2) {
+                MaterialsView().background { TabBacking().frame(width: 0, height: 0) }
+            }
+            Tab(L.t("设置"), systemImage: "gearshape", value: 3) {
+                SettingsView().background { TabBacking().frame(width: 0, height: 0) }
+            }
         }
+        .background(GlassBackground())
         .id(locale.identifier)
         .tabBarMinimizeBehavior(.onScrollDown)
         .sheet(isPresented: Binding(get: { !hasOnboarded }, set: { if !$0 { hasOnboarded = true } })) {
@@ -83,5 +93,43 @@ struct OnboardingView: View {
         .opacity(appeared ? 1 : 0)
         .offset(y: appeared || reduce ? 0 : 16)
         .animation(reduce ? .easeOut(duration: 0.14) : .smooth(duration: 0.38).delay(Double(index) * 0.055), value: appeared)
+    }
+}
+
+/// UIKit scales the navigation contents during a native zoom, exposing
+/// the tab's backing colour. Keep one edge-to-edge mesh below all four
+/// tabs, and let it show through the two intervening controller surfaces.
+private struct TabBacking: UIViewControllerRepresentable {
+    func makeUIViewController(context: Context) -> Controller { Controller() }
+    func updateUIViewController(_ controller: Controller, context: Context) {
+        controller.updateBackground()
+    }
+
+    final class Controller: UIViewController {
+        override func loadView() {
+            view = UIView()
+            view.isUserInteractionEnabled = false
+            view.accessibilityElementsHidden = true
+        }
+
+        override func didMove(toParent parent: UIViewController?) {
+            super.didMove(toParent: parent)
+            updateBackground()
+        }
+
+        override func viewWillAppear(_ animated: Bool) {
+            super.viewWillAppear(animated)
+            updateBackground()
+        }
+
+        func updateBackground() {
+            guard let tabs = tabBarController else { return }
+            var page: UIViewController = self
+            while let parent = page.parent, parent !== tabs { page = parent }
+            guard page.parent === tabs else { return }
+            for case let surface? in [page.viewIfLoaded, tabs.viewIfLoaded] where surface.backgroundColor != .clear {
+                surface.backgroundColor = .clear
+            }
+        }
     }
 }

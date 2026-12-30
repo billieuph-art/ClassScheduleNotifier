@@ -76,7 +76,7 @@ struct MaterialsView: View {
             }
             .glassEntrance()
             .scrollContentBackground(.hidden)
-            .background(GlassBackground())
+            .containerBackground(.clear, for: .navigation)
             .navigationTitle(L.t("复习资料"))
             .task(id: labels) {
                 deviceTitles = [:]

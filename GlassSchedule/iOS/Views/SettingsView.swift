@@ -144,7 +144,7 @@ struct SettingsView: View {
             .toggleStyle(SettingsSwitchStyle())
             .glassEntrance()
             .scrollContentBackground(.hidden)
-            .background(GlassBackground())
+            .containerBackground(.clear, for: .navigation)
             .navigationTitle(L.t("设置"))
             .task(id: scenePhase) {
                 if scenePhase == .active { await refreshNotificationStatus() }

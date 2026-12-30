@@ -26,11 +26,19 @@ final class CourseRevealUITests: XCTestCase {
         from.press(forDuration: 0.09, thenDragTo: to, withVelocity: .slow, thenHoldForDuration: 0.4)
     }
 
+    private func assertGlassButton(_ frame: CGRect, file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertEqual(frame.width, 44, accuracy: 0.001, file: file, line: line)
+        XCTAssertEqual(frame.height, 44, accuracy: 0.001, file: file, line: line)
+        XCTAssertGreaterThan(frame.midX, app.frame.midX, file: file, line: line)
+        XCTAssertLessThan(frame.midY, app.frame.midY, file: file, line: line)
+    }
+
     func testIconRoundTrips() {
         let toolbar = app.buttons["importToolbar"]
         let close = app.buttons["cancelImport"]
         visible(toolbar)
         let importFrame = toolbar.frame
+        assertGlassButton(importFrame)
         print("REVEAL-ICON import", importFrame, app.frame)
         toolbar.tap()
         visible(close)
@@ -43,6 +51,7 @@ final class CourseRevealUITests: XCTestCase {
         let cancel = app.buttons["cancelCourse"]
         visible(plus)
         let addFrame = plus.frame
+        assertGlassButton(addFrame)
         print("REVEAL-ICON plus", addFrame, app.frame)
         plus.tap()
         visible(cancel)
