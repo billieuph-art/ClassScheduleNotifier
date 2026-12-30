@@ -95,18 +95,24 @@ struct ToolbarGlassButton: View {
 
 /// Preparing a form can take several display frames. Start the content
 /// reveal with the system zoom, after the form has been measured.
+@MainActor @Observable
+private final class ZoomArrival {
+    var started = false
+}
+
 private struct ZoomSurface: ViewModifier {
     let toolbar: ToolbarZoom?
     let onLanding: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduce
-    @State private var started = false
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @State private var arrival = ZoomArrival()
 
     func body(content: Content) -> some View {
         content
-            .environment(\.glassContentVisible, started || reduce)
+            .environment(\.zoomArrival, reduce || voiceOver ? nil : arrival)
             .background {
                 if !reduce {
-                    ZoomTransition(toolbar: toolbar, onStart: { started = true }, onLanding: onLanding)
+                    ZoomTransition(toolbar: toolbar, onStart: { arrival.started = true }, onLanding: onLanding)
                         .frame(width: 0, height: 0)
                 }
             }
@@ -250,30 +256,33 @@ extension View {
 
 private extension EnvironmentValues {
     @Entry var glassContentVisible = true
+    @Entry var zoomArrival: ZoomArrival? = nil
 }
 
 private struct GlassEntrance: ViewModifier {
-    @Environment(\.glassContentVisible) private var parentVisible
     @Environment(\.accessibilityReduceMotion) private var reduce
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @State private var appeared = false
 
     func body(content: Content) -> some View {
         content
-            .environment(\.glassContentVisible, (appeared && parentVisible) || reduce || voiceOver)
+            .environment(\.glassContentVisible, appeared || reduce || voiceOver)
             .onAppear { appeared = true }
     }
 }
 
 private struct GlassStage: ViewModifier {
     @Environment(\.glassContentVisible) private var visible
+    @Environment(\.zoomArrival) private var arrival
     let order: Int
 
     func body(content: Content) -> some View {
-        // Isolate opacity and translation from the initial layout of the rows.
+        // Observe the presentation only in each visual effect. Updating the
+        // navigation stack here would measure every form control a second time.
+        let shown = visible && (arrival?.started ?? true)
         content.animation(.spring(duration: 0.43, bounce: 0.19).delay(0.045 * Double(order))) { layer in
-            layer.opacity(visible ? 1 : 0.08)
-                .offset(y: visible ? 0 : 10)
+            layer.opacity(shown ? 1 : 0.08)
+                .offset(y: shown ? 0 : 10)
         }
     }
 }
