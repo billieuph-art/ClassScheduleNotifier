@@ -123,13 +123,8 @@ struct TodayView: View {
                     if let course = target.course { CourseEditorView(course: course, feedback: feedback) }
                     else { ImportView(feedback: feedback) }
                 }
-                .background {
-                    if !reduce && (target.id == .toolbar || target.course != nil) {
-                        ZoomTransition(toolbar: target.id == .toolbar ? toolbarZoom : nil,
-                                       onLanding: releaseOrigin)
-                            .frame(width: 0, height: 0)
-                    }
-                }
+                .zoomSurface(toolbar: target.id == .toolbar ? toolbarZoom : nil,
+                             onLanding: releaseOrigin)
                 .motionDestination(target.id, in: motion)
             }
         }

@@ -137,13 +137,8 @@ struct WeekView: View {
                 feedback.editorDidDismiss()
             }) { target in
                 CourseEditorView(course: target.course, feedback: feedback)
-                    .background {
-                        if !reduce && (target.id == .add || target.course != nil) {
-                            ZoomTransition(toolbar: target.id == .add ? toolbarZoom : nil,
-                                           onLanding: releaseOrigin)
-                                .frame(width: 0, height: 0)
-                        }
-                    }
+                    .zoomSurface(toolbar: target.id == .add ? toolbarZoom : nil,
+                                 onLanding: releaseOrigin)
                     .motionDestination(target.id, in: motion)
             }
         }

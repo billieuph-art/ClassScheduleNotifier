@@ -80,29 +80,56 @@ struct ToolbarGlassButton: View {
             return host
         }
         func updateUIView(_ view: UIView, context: Context) {
-            context.coordinator.action = owner.action
             guard let button = context.coordinator.button else { return }
-            owner.zoom.control = button
+            // SwiftUI also builds short-lived copies to measure toolbar items.
+            // Bind only the tapped control, never a detached layout copy.
+            context.coordinator.action = { [weak button, zoom = owner.zoom, action = owner.action] in
+                zoom.control = button
+                action()
+            }
             button.accessibilityIdentifier = owner.identifier
             button.accessibilityLabel = owner.title
         }
     }
 }
 
+/// Preparing a form can take several display frames. Start the content
+/// reveal with the system zoom, after the form has been measured.
+private struct ZoomSurface: ViewModifier {
+    let toolbar: ToolbarZoom?
+    let onLanding: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduce
+    @State private var started = false
+
+    func body(content: Content) -> some View {
+        content
+            .environment(\.glassContentVisible, started || reduce)
+            .background {
+                if !reduce {
+                    ZoomTransition(toolbar: toolbar, onStart: { started = true }, onLanding: onLanding)
+                        .frame(width: 0, height: 0)
+                }
+            }
+    }
+}
+
 /// Listen to the zoom itself. Tapping can precede first layout by several
 /// frames, and onDismiss can be much later than the visible landing.
-struct ZoomTransition: UIViewControllerRepresentable {
+private struct ZoomTransition: UIViewControllerRepresentable {
     let toolbar: ToolbarZoom?
+    let onStart: () -> Void
     let onLanding: () -> Void
 
     func makeUIViewController(context: Context) -> Observer { Observer() }
     func updateUIViewController(_ observer: Observer, context: Context) {
         observer.toolbar = toolbar
+        observer.onStart = onStart
         observer.onLanding = onLanding
     }
 
     final class Observer: UIViewController {
         weak var toolbar: ToolbarZoom?
+        var onStart: (() -> Void)?
         var onLanding: (() -> Void)?
         private var landing: Task<Void, Never>?
 
@@ -111,13 +138,30 @@ struct ZoomTransition: UIViewControllerRepresentable {
             view.isUserInteractionEnabled = false
             view.accessibilityElementsHidden = true
         }
+        private var started = false
+        private func begin() {
+            guard !started, let onStart else { return }
+            started = true
+            // Don't mutate SwiftUI state inside a UIKit layout pass.
+            Task { @MainActor in onStart() }
+        }
+
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            begin()
+        }
+
         override func viewWillAppear(_ animated: Bool) {
             super.viewWillAppear(animated)
             landing?.cancel()
             if let coordinator = transitionCoordinator,
                coordinator.viewController(forKey: .to)?.isBeingPresented == true {
                 toolbar?.animate(coordinator, opening: true)
+                if coordinator.animate(alongsideTransition: { [weak self] _ in self?.begin() }, completion: nil) {
+                    return
+                }
             }
+            begin()
         }
         override func viewWillDisappear(_ animated: Bool) {
             super.viewWillDisappear(animated)
@@ -145,6 +189,10 @@ struct ZoomTransition: UIViewControllerRepresentable {
 }
 
 extension View {
+    func zoomSurface(toolbar: ToolbarZoom?, onLanding: @escaping () -> Void) -> some View {
+        modifier(ZoomSurface(toolbar: toolbar, onLanding: onLanding))
+    }
+
     func toolbarZoomSource<ID: Hashable>(_ id: ID, rect: CGRect, in space: Namespace.ID) -> some View {
         overlay {
             if !rect.isEmpty {
@@ -205,13 +253,14 @@ private extension EnvironmentValues {
 }
 
 private struct GlassEntrance: ViewModifier {
+    @Environment(\.glassContentVisible) private var parentVisible
     @Environment(\.accessibilityReduceMotion) private var reduce
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @State private var appeared = false
 
     func body(content: Content) -> some View {
         content
-            .environment(\.glassContentVisible, appeared || reduce || voiceOver)
+            .environment(\.glassContentVisible, (appeared && parentVisible) || reduce || voiceOver)
             .onAppear { appeared = true }
     }
 }
