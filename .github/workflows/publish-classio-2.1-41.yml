@@ -1,0 +1,246 @@
+name: Classio 2.1 (41) | Publish verified IPAs
+
+on:
+  push:
+    branches: ['ops/classio-2.1-41']
+    paths: ['.github/workflows/publish-classio-2.1-41.yml']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: classio-release-2-1-41
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.repository == 'billieuph-art/ClassScheduleNotifier' && github.event.before == '0f86f0ae868c68974de85f01cb48a6aab95604f6'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+      - name: Check the approved bundle, source tree, both device packages and checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GITHUB_REPOSITORY/git/blobs/cd50dd919bda5f1389f015b4342b2222d4b3ae03" > Classio-2.1-41.bundle
+          echo '406d173c6d55130a8fdf59f0cab796c225d3cc2aa25723497f2011e737abafcc  Classio-2.1-41.bundle' | sha256sum -c -
+          gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GITHUB_REPOSITORY/git/blobs/d12451f11959a193ccda9ee10c15f7861513f4be" > GlassSchedule-sideload-lite.ipa
+          echo '8f99e618e0797a5e8fa37f0c1ba5d36813dae93f804e177a3791607c21de12eb  GlassSchedule-sideload-lite.ipa' | sha256sum -c -
+          gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GITHUB_REPOSITORY/git/blobs/b21fe2f3170574dd42cd3986741ca95c88906c84" > GlassSchedule-sideload.ipa
+          echo '5af29f9134ee6fed38f352962aba8622706c0bba13c27acadda5942e6c3bfd39  GlassSchedule-sideload.ipa' | sha256sum -c -
+          cat >verify-source.py <<'END_41_INPUT'
+          import hashlib, http.client, json, os, pathlib, plistlib, subprocess, urllib.parse, zipfile
+
+          repo = 'billieuph-art/ClassScheduleNotifier'
+          tag = 'classio-2.1-41'
+          commit = '14c03cdc9f8d54d173ce0f94a40e5c1f8c860455'
+          tree = 'ecb2011a25bc0d89ee87ef7ff8fc3ea936665c74'
+          branch = 'release/classio-2.1'
+          stage = 'ops/classio-2.1-41'
+          old = 'e028dcef17c2eae234f29af3f0d426809ac06cd3'
+          title = 'Classio 2.1 (Build 41)'
+          packages = {
+              'GlassSchedule-sideload-lite.ipa': (2360184, '8f99e618e0797a5e8fa37f0c1ba5d36813dae93f804e177a3791607c21de12eb'),
+              'GlassSchedule-sideload.ipa': (2587992, '5af29f9134ee6fed38f352962aba8622706c0bba13c27acadda5942e6c3bfd39'),
+          }
+
+          def api(path, method='GET', data=None):
+              assert os.environ['GITHUB_REPOSITORY'] == repo
+              assert path.startswith('/') and '..' not in path
+              upload = isinstance(data, bytes)
+              conn = http.client.HTTPSConnection('uploads.github.com' if upload else 'api.github.com', timeout=90)
+              headers = {'User-Agent':'Classio-release-41', 'Authorization':'Bearer '+os.environ['GH_TOKEN'],
+                         'Accept':'application/vnd.github+json', 'Content-Type':'application/octet-stream' if upload else 'application/json'}
+              payload = data if upload or data is None else json.dumps(data).encode()
+              try:
+                  conn.request(method, '/repos/'+repo+path, payload, headers)
+                  res = conn.getresponse()
+                  raw = res.read()
+                  if not 200 <= res.status < 300:
+                      raise RuntimeError((method, path, res.status, raw.decode(errors='replace')[:300]))
+                  return json.loads(raw) if raw else None
+              finally:
+                  conn.close()
+
+          def verify_refs():
+              assert api('/git/ref/heads/'+stage)['object']['sha'] == os.environ['GITHUB_SHA']
+              assert api('/git/ref/heads/release/classio-2.0')['object']['sha'] == old
+
+          def verify_target():
+              assert api('/git/ref/tags/'+tag)['object']['sha'] == commit
+              assert api('/git/ref/heads/'+branch)['object']['sha'] == commit
+              assert api('/git/commits/'+commit)['tree']['sha'] == tree
+
+          def verify_release(r, draft):
+              assert r['tag_name']==tag and r['name']==title and r['draft']==draft and not r['prerelease']
+              assert r['target_commitish']==commit
+              assert len(r['assets'])==2 and {a['name'] for a in r['assets']}==set(packages)
+              for a in r['assets']:
+                  size,h=packages[a['name']]
+                  assert a['size']==size and a['state']=='uploaded' and a['digest']=='sha256:'+h
+                  if not draft:
+                      assert a['browser_download_url']=='https://github.com/'+repo+'/releases/download/'+tag+'/'+a['name']
+                  print(a['name'],a['size'],a['digest'],flush=True)
+
+
+          def git(*args):
+              return subprocess.check_output(['git',*args],text=True).strip()
+
+          base='0f86f0ae868c68974de85f01cb48a6aab95604f6'
+          bundle=pathlib.Path('Classio-2.1-41.bundle')
+          assert hashlib.sha256(bundle.read_bytes()).hexdigest()=='406d173c6d55130a8fdf59f0cab796c225d3cc2aa25723497f2011e737abafcc'
+          git('bundle','verify',str(bundle))
+          assert git('bundle','unbundle',str(bundle)).split()==[commit, 'refs/heads/qa/classio-2.1-a3']
+          assert git('rev-parse',commit+'^{tree}')==tree
+          assert git('merge-base',base,commit)==base and git('rev-list','--count',base+'..'+commit)=='5'
+          assert not git('diff','--name-only',base,commit,'--','.github')
+          project=git('show',commit+':GlassSchedule/project.yml').splitlines()
+          assert '    MARKETING_VERSION: "2.1"' in project and '    CURRENT_PROJECT_VERSION: "41"' in project
+          for name,(size,h) in packages.items():
+              f=pathlib.Path(name)
+              assert f.stat().st_size==size and hashlib.sha256(f.read_bytes()).hexdigest()==h
+              with zipfile.ZipFile(f) as z:
+                  assert z.testzip() is None and len(z.namelist())==len(set(z.namelist()))
+                  assert all(p.startswith('Payload/') and '..' not in pathlib.PurePosixPath(p).parts for p in z.namelist())
+                  ident='com.billieuphart.glassschedule'
+                  expected={ident} if '-lite' in name else {ident,ident+'.widgets'}
+                  seen=set()
+                  for p in z.namelist():
+                      if not p.endswith(('.app/Info.plist','.appex/Info.plist')):
+                          continue
+                      info=plistlib.loads(z.read(p))
+                      assert (info['CFBundleShortVersionString'],info['CFBundleVersion'],info['MinimumOSVersion'])==('2.1','41','26.0')
+                      assert info['CFBundleSupportedPlatforms']==['iPhoneOS']
+                      assert info['CFBundleIdentifier'] in expected-seen
+                      seen.add(info['CFBundleIdentifier'])
+                  assert seen==expected
+              print('Verified',name,size,h,flush=True)
+          print('Verified frozen commit',commit,tree,flush=True)
+          END_41_INPUT
+          python3 verify-source.py
+      - name: Create only the new branch and tag at the frozen commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^)" = '0f86f0ae868c68974de85f01cb48a6aab95604f6'
+          test "$(git diff --name-only HEAD^ HEAD)" = '.github/workflows/publish-classio-2.1-41.yml'
+          test "$(git ls-remote origin refs/heads/ops/classio-2.1-41 | cut -f1)" = "$GITHUB_SHA"
+          test "$(git ls-remote origin refs/heads/release/classio-2.0 | cut -f1)" = 'e028dcef17c2eae234f29af3f0d426809ac06cd3'
+          test -z "$(git ls-remote origin refs/tags/classio-2.1-41 refs/heads/release/classio-2.1)"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = 'classio-2.0-40'
+          target=14c03cdc9f8d54d173ce0f94a40e5c1f8c860455
+          git push --atomic origin "$target:refs/heads/release/classio-2.1" "$target:refs/tags/classio-2.1-41"
+      - name: Verify draft assets before publishing as Latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cat >notes.md <<'END_41_INPUT'
+          ## Classio 2.1 · 正式版
+
+          - **课程表导入** 改进网格、逐日表格和时间轴的识别。相同课程可以按星期和时段分别保留起止时间、单双周和离散周次。
+          - **确认与编辑** 增加单周、双周和自定义周次选择，扩大节次加减按钮的触控区域，改进课程预览、保存和提醒更新。
+          - **界面与触感** 加号、导入按钮和课程卡片从点按的位置展开并收回。修复缩放时边缘变白、加号异常放大和返回后出现方块的问题。添加成功提示停留更久，勾号配合两次短触感。
+          - **复习资料与设置** 归类提示和常用课程显示名跟随界面语言切换，保留原始资料关联。修复大字号下的部分文字裁切。
+
+          ### iPhone 侧载
+
+          需要 iOS 26 或更新版本。先备份已有课表，再任选一个 IPA，用 SideStore 等工具重新签名后安装。两份包使用相同的主应用标识。
+
+          - **GlassSchedule-sideload-lite.ipa** 仅含主应用，推荐个人签名用户选择。
+          - **GlassSchedule-sideload.ipa** 含小组件及实时活动扩展。需要保留扩展，并为主程序和扩展配置相同的 App Group。
+
+          ### 文件校验
+
+          | 文件 | SHA-256 |
+          | --- | --- |
+          | GlassSchedule-sideload-lite.ipa | `8f99e618e0797a5e8fa37f0c1ba5d36813dae93f804e177a3791607c21de12eb` |
+          | GlassSchedule-sideload.ipa | `5af29f9134ee6fed38f352962aba8622706c0bba13c27acadda5942e6c3bfd39` |
+
+          [对应源码 · 14c03cd](https://github.com/billieuph-art/ClassScheduleNotifier/commit/14c03cdc9f8d54d173ce0f94a40e5c1f8c860455)
+          END_41_INPUT
+          cat >publish.py <<'END_41_INPUT'
+          import hashlib, http.client, json, os, pathlib, plistlib, subprocess, urllib.parse, zipfile
+
+          repo = 'billieuph-art/ClassScheduleNotifier'
+          tag = 'classio-2.1-41'
+          commit = '14c03cdc9f8d54d173ce0f94a40e5c1f8c860455'
+          tree = 'ecb2011a25bc0d89ee87ef7ff8fc3ea936665c74'
+          branch = 'release/classio-2.1'
+          stage = 'ops/classio-2.1-41'
+          old = 'e028dcef17c2eae234f29af3f0d426809ac06cd3'
+          title = 'Classio 2.1 (Build 41)'
+          packages = {
+              'GlassSchedule-sideload-lite.ipa': (2360184, '8f99e618e0797a5e8fa37f0c1ba5d36813dae93f804e177a3791607c21de12eb'),
+              'GlassSchedule-sideload.ipa': (2587992, '5af29f9134ee6fed38f352962aba8622706c0bba13c27acadda5942e6c3bfd39'),
+          }
+
+          def api(path, method='GET', data=None):
+              assert os.environ['GITHUB_REPOSITORY'] == repo
+              assert path.startswith('/') and '..' not in path
+              upload = isinstance(data, bytes)
+              conn = http.client.HTTPSConnection('uploads.github.com' if upload else 'api.github.com', timeout=90)
+              headers = {'User-Agent':'Classio-release-41', 'Authorization':'Bearer '+os.environ['GH_TOKEN'],
+                         'Accept':'application/vnd.github+json', 'Content-Type':'application/octet-stream' if upload else 'application/json'}
+              payload = data if upload or data is None else json.dumps(data).encode()
+              try:
+                  conn.request(method, '/repos/'+repo+path, payload, headers)
+                  res = conn.getresponse()
+                  raw = res.read()
+                  if not 200 <= res.status < 300:
+                      raise RuntimeError((method, path, res.status, raw.decode(errors='replace')[:300]))
+                  return json.loads(raw) if raw else None
+              finally:
+                  conn.close()
+
+          def verify_refs():
+              assert api('/git/ref/heads/'+stage)['object']['sha'] == os.environ['GITHUB_SHA']
+              assert api('/git/ref/heads/release/classio-2.0')['object']['sha'] == old
+
+          def verify_target():
+              assert api('/git/ref/tags/'+tag)['object']['sha'] == commit
+              assert api('/git/ref/heads/'+branch)['object']['sha'] == commit
+              assert api('/git/commits/'+commit)['tree']['sha'] == tree
+
+          def verify_release(r, draft):
+              assert r['tag_name']==tag and r['name']==title and r['draft']==draft and not r['prerelease']
+              assert r['target_commitish']==commit
+              assert len(r['assets'])==2 and {a['name'] for a in r['assets']}==set(packages)
+              for a in r['assets']:
+                  size,h=packages[a['name']]
+                  assert a['size']==size and a['state']=='uploaded' and a['digest']=='sha256:'+h
+                  if not draft:
+                      assert a['browser_download_url']=='https://github.com/'+repo+'/releases/download/'+tag+'/'+a['name']
+                  print(a['name'],a['size'],a['digest'],flush=True)
+
+
+          verify_refs()
+          verify_target()
+          existing=api('/releases?per_page=100')
+          assert len(existing)==60 and all(r['tag_name']!=tag and not r['draft'] for r in existing)
+          assert api('/releases/latest')['tag_name']=='classio-2.0-40'
+          notes=pathlib.Path('notes.md').read_text()
+          assert all(h in notes for size,h in packages.values()) and commit in notes
+          pending=api('/releases','POST',{'tag_name':tag,'name':title,'target_commitish':commit,'body':notes,'prerelease':False,'draft':True})
+          assert pending['draft'] and pending['tag_name']==tag
+          path='/releases/'+str(pending['id'])
+          print('Staged release',pending['id'],flush=True)
+          for name,(size,h) in packages.items():
+              payload=pathlib.Path(name).read_bytes()
+              assert len(payload)==size and hashlib.sha256(payload).hexdigest()==h
+              a=api(path+'/assets?name='+urllib.parse.quote(name),'POST',payload)
+              assert a['name']==name and a['state']=='uploaded' and a['size']==size and a['digest']=='sha256:'+h
+          verify_release(api(path),True)
+          verify_refs()
+          verify_target()
+          published=api(path,'PATCH',{'draft':False,'prerelease':False,'make_latest':'true'})
+          verify_release(published,False)
+          print('Published',published['id'],published['html_url'],flush=True)
+          END_41_INPUT
+          python3 publish.py
