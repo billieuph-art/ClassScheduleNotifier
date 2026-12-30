@@ -10,12 +10,12 @@ permissions:
 
 concurrency:
   group: classio-release-2-1-41
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   publish:
-    if: github.repository == 'billieuph-art/ClassScheduleNotifier' && github.event.before == '0f86f0ae868c68974de85f01cb48a6aab95604f6'
-    runs-on: ubuntu-latest
+    if: github.repository == 'billieuph-art/ClassScheduleNotifier' && github.event.before == 'ef5af4ebf4a37063656563e4e45850c6a268216f'
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -128,7 +128,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = '0f86f0ae868c68974de85f01cb48a6aab95604f6'
+          test "$(git rev-parse HEAD^)" = 'ef5af4ebf4a37063656563e4e45850c6a268216f'
           test "$(git diff --name-only HEAD^ HEAD)" = '.github/workflows/publish-classio-2.1-41.yml'
           test "$(git ls-remote origin refs/heads/ops/classio-2.1-41 | cut -f1)" = "$GITHUB_SHA"
           test "$(git ls-remote origin refs/heads/release/classio-2.0 | cut -f1)" = 'e028dcef17c2eae234f29af3f0d426809ac06cd3'
