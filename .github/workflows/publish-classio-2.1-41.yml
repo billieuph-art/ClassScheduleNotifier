@@ -1,4 +1,4 @@
-name: Classio 2.1 (41) | Publish verified IPAs
+name: Classio 2.1 (41) | Retire archived releases
 
 on:
   push:
@@ -9,30 +9,21 @@ permissions:
   contents: write
 
 concurrency:
-  group: classio-release-2-1-41
-  cancel-in-progress: true
+  group: classio-retire-archived-releases-41
+  cancel-in-progress: false
 
 jobs:
-  publish:
-    if: github.repository == 'billieuph-art/ClassScheduleNotifier' && github.event.before == 'a1218046d66de09f33d55c950be9c91a820e3f7e'
+  retire:
+    if: github.repository == 'billieuph-art/ClassScheduleNotifier' && github.event.before == '5c44f32265304c6472170ed42d693728446c655d'
     runs-on: macos-26
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          fetch-depth: 0
-      - name: Check the approved bundle, source tree, both device packages and checksums
+      - name: Verify Latest and downloads before removing only the archived release IDs
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GITHUB_REPOSITORY/git/blobs/cd50dd919bda5f1389f015b4342b2222d4b3ae03" > Classio-2.1-41.bundle
-          echo '406d173c6d55130a8fdf59f0cab796c225d3cc2aa25723497f2011e737abafcc  Classio-2.1-41.bundle' | shasum -a 256 -c -
-          gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GITHUB_REPOSITORY/git/blobs/d12451f11959a193ccda9ee10c15f7861513f4be" > GlassSchedule-sideload-lite.ipa
-          echo '8f99e618e0797a5e8fa37f0c1ba5d36813dae93f804e177a3791607c21de12eb  GlassSchedule-sideload-lite.ipa' | shasum -a 256 -c -
-          gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GITHUB_REPOSITORY/git/blobs/b21fe2f3170574dd42cd3986741ca95c88906c84" > GlassSchedule-sideload.ipa
-          echo '5af29f9134ee6fed38f352962aba8622706c0bba13c27acadda5942e6c3bfd39  GlassSchedule-sideload.ipa' | shasum -a 256 -c -
-          cat >verify-source.py <<'END_41_INPUT'
+          cat >retire.py <<'END_41_INPUT'
           import hashlib, http.client, json, os, pathlib, plistlib, subprocess, urllib.parse, zipfile
 
           repo = 'billieuph-art/ClassScheduleNotifier'
@@ -50,6 +41,7 @@ jobs:
 
           def api(path, method='GET', data=None):
               assert os.environ['GITHUB_REPOSITORY'] == repo
+              assert (method=='GET' and data is None) or (method=='DELETE' and data is None and path in {'/releases/'+str(i) for i in to_remove if i in archived and i!=keep})
               assert path.startswith('/') and '..' not in path
               upload = isinstance(data, bytes)
               conn = http.client.HTTPSConnection('uploads.github.com' if upload else 'api.github.com', timeout=90)
@@ -87,160 +79,168 @@ jobs:
                   print(a['name'],a['size'],a['digest'],flush=True)
 
 
-          def git(*args):
-              return subprocess.check_output(['git',*args],text=True).strip()
-
-          base='0f86f0ae868c68974de85f01cb48a6aab95604f6'
-          bundle=pathlib.Path('Classio-2.1-41.bundle')
-          assert hashlib.sha256(bundle.read_bytes()).hexdigest()=='406d173c6d55130a8fdf59f0cab796c225d3cc2aa25723497f2011e737abafcc'
-          git('bundle','verify',str(bundle))
-          assert git('bundle','unbundle',str(bundle)).split()==[commit, 'refs/heads/qa/classio-2.1-a3']
-          assert git('rev-parse',commit+'^{tree}')==tree
-          assert git('merge-base',base,commit)==base and git('rev-list','--count',base+'..'+commit)=='5'
-          assert not git('diff','--name-only',base,commit,'--','.github')
-          project=git('show',commit+':GlassSchedule/project.yml').splitlines()
-          assert '    MARKETING_VERSION: "2.1"' in project and '    CURRENT_PROJECT_VERSION: "41"' in project
-          for name,(size,h) in packages.items():
-              f=pathlib.Path(name)
-              assert f.stat().st_size==size and hashlib.sha256(f.read_bytes()).hexdigest()==h
-              with zipfile.ZipFile(f) as z:
-                  assert z.testzip() is None and len(z.namelist())==len(set(z.namelist()))
-                  assert all(p.startswith('Payload/') and '..' not in pathlib.PurePosixPath(p).parts for p in z.namelist())
-                  ident='com.billieuphart.glassschedule'
-                  expected={ident} if '-lite' in name else {ident,ident+'.widgets'}
-                  seen=set()
-                  for p in z.namelist():
-                      if not p.endswith(('.app/Info.plist','.appex/Info.plist')):
-                          continue
-                      info=plistlib.loads(z.read(p))
-                      assert (info['CFBundleShortVersionString'],info['CFBundleVersion'],info['MinimumOSVersion'])==('2.1','41','26.0')
-                      assert info['CFBundleSupportedPlatforms']==['iPhoneOS']
-                      assert info['CFBundleIdentifier'] in expected-seen
-                      seen.add(info['CFBundleIdentifier'])
-                  assert seen==expected
-              print('Verified',name,size,h,flush=True)
-          print('Verified frozen commit',commit,tree,flush=True)
-          END_41_INPUT
-          python3 verify-source.py
-      - name: Create only the new branch and tag at the frozen commit
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = 'a1218046d66de09f33d55c950be9c91a820e3f7e'
-          test "$(git diff --name-only HEAD^ HEAD)" = '.github/workflows/publish-classio-2.1-41.yml'
-          test "$(git ls-remote origin refs/heads/ops/classio-2.1-41 | cut -f1)" = "$GITHUB_SHA"
-          test "$(git ls-remote origin refs/heads/release/classio-2.0 | cut -f1)" = 'e028dcef17c2eae234f29af3f0d426809ac06cd3'
-          test -z "$(git ls-remote origin refs/tags/classio-2.1-41 refs/heads/release/classio-2.1)"
-          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = 'classio-2.0-40'
-          target=14c03cdc9f8d54d173ce0f94a40e5c1f8c860455
-          git push --atomic origin "$target:refs/heads/release/classio-2.1" "$target:refs/tags/classio-2.1-41"
-      - name: Verify draft assets before publishing as Latest
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          cat >notes.md <<'END_41_INPUT'
-          ## Classio 2.1 · 正式版
-
-          - **课程表导入** 改进网格、逐日表格和时间轴的识别。相同课程可以按星期和时段分别保留起止时间、单双周和离散周次。
-          - **确认与编辑** 增加单周、双周和自定义周次选择，扩大节次加减按钮的触控区域，改进课程预览、保存和提醒更新。
-          - **界面与触感** 加号、导入按钮和课程卡片从点按的位置展开并收回。修复缩放时边缘变白、加号异常放大和返回后出现方块的问题。添加成功提示停留更久，勾号配合两次短触感。
-          - **复习资料与设置** 归类提示和常用课程显示名跟随界面语言切换，保留原始资料关联。修复大字号下的部分文字裁切。
-
-          ### iPhone 侧载
-
-          需要 iOS 26 或更新版本。先备份已有课表，再任选一个 IPA，用 SideStore 等工具重新签名后安装。两份包使用相同的主应用标识。
-
-          - **GlassSchedule-sideload-lite.ipa** 仅含主应用，推荐个人签名用户选择。
-          - **GlassSchedule-sideload.ipa** 含小组件及实时活动扩展。需要保留扩展，并为主程序和扩展配置相同的 App Group。
-
-          ### 文件校验
-
-          | 文件 | SHA-256 |
-          | --- | --- |
-          | GlassSchedule-sideload-lite.ipa | `8f99e618e0797a5e8fa37f0c1ba5d36813dae93f804e177a3791607c21de12eb` |
-          | GlassSchedule-sideload.ipa | `5af29f9134ee6fed38f352962aba8622706c0bba13c27acadda5942e6c3bfd39` |
-
-          [对应源码 · 14c03cd](https://github.com/billieuph-art/ClassScheduleNotifier/commit/14c03cdc9f8d54d173ce0f94a40e5c1f8c860455)
-          END_41_INPUT
-          cat >publish.py <<'END_41_INPUT'
-          import hashlib, http.client, json, os, pathlib, plistlib, subprocess, urllib.parse, zipfile
-
-          repo = 'billieuph-art/ClassScheduleNotifier'
-          tag = 'classio-2.1-41'
-          commit = '14c03cdc9f8d54d173ce0f94a40e5c1f8c860455'
-          tree = 'ecb2011a25bc0d89ee87ef7ff8fc3ea936665c74'
-          branch = 'release/classio-2.1'
-          stage = 'ops/classio-2.1-41'
-          old = 'e028dcef17c2eae234f29af3f0d426809ac06cd3'
-          title = 'Classio 2.1 (Build 41)'
-          packages = {
-              'GlassSchedule-sideload-lite.ipa': (2360184, '8f99e618e0797a5e8fa37f0c1ba5d36813dae93f804e177a3791607c21de12eb'),
-              'GlassSchedule-sideload.ipa': (2587992, '5af29f9134ee6fed38f352962aba8622706c0bba13c27acadda5942e6c3bfd39'),
+          keep=504282329
+          approved='9b47e7e772be297424d25ce912f271b9d73d24ec18d28e284492987d09cb063a'
+          published_at='2026-12-30T17:30:33Z'
+          archived={
+              454874190: ('glass-schedule-build-1', 'ac70875d4560d11b80e834724f461b81440772164629a28813ad31c80c4e7180'),
+              454909820: ('glass-schedule-build-5', 'c2f249c0164845fb64c921d9b5a638b81a221503383b3266affca49c9441a51e'),
+              454909972: ('glass-schedule-build-3', 'fb1dc3a86c1ffd0b8de339f154380c6493300300fbb2c7ceed575d13c1fad609'),
+              454910159: ('glass-schedule-build-2', 'd61d0042529f313453d3acda4fe1cf441f69abc77082dac3629a06f9581116f2'),
+              454910230: ('glass-schedule-build-4', 'd562d29683d033c9b329bbba4887aae9b77c29e1f2c4d5850815970b1d93fd1d'),
+              455419791: ('glass-schedule-build-6', 'a89793b64503258615bcb96d46cdb4302b297427656c97e27129a9f9024a6f44'),
+              455452697: ('glass-schedule-sideload-7', 'ae170d16783d9b42df2e975d032917dbea60dc47dac4f35f2144368795ef2e44'),
+              455458866: ('glass-schedule-sideload-8', 'eab0af41cdb927f34bd4a0a058702b0886f6a531fb16faf5334652a7e7ec3a1d'),
+              455471497: ('glass-schedule-sideload-9', '8aedeb069b65b3c6f42eb854dec79ce23f6c0aa87c810b0c4da143714bc21d88'),
+              455496018: ('glass-schedule-sideload-10', 'beb46aba9c647d15721c961572b563d14fb8d3bccaf2c90f3cf334c9dcda2620'),
+              455534613: ('glass-schedule-sideload-12', '6b80de5077a18a9b836e10c98bd03b20e90c329c57eeb0fb404c7ceae5bb5bd2'),
+              455573294: ('glass-schedule-sideload-14', '0f8e27e5c00390e8c20fdf5d43fb234c7d0ba07ace7fbe48a499467045ed5c21'),
+              455640269: ('glass-schedule-sideload-16', 'c503d6c59a4fa2d3429c9f67394166ab004b5c1c245551f39d2747bc8173ff60'),
+              455662869: ('glass-schedule-sideload-18', '6479e67d41ea03f6274b2724aa8876591f2104438cef69e96b5ada113a817527'),
+              455678652: ('glass-schedule-sideload-20', '9c9fcf8994e4e4ef614e74f01d10481e74f64d5f07fb957533baa1787e1d094d'),
+              456193019: ('glass-schedule-sideload-21', 'fe82f913b179d27d7dc3877522580bdbad7a67667c126905324a800b0fc7eefb'),
+              456206973: ('glass-schedule-sideload-23', '9867672af90ed460f5b14f285ba2341587f2cedbb3805bd5b8e208955f5df1fc'),
+              456215060: ('glass-schedule-sideload-24', 'ff3ede42974a48e6bdfe89280b92b172072a346637c0c9dc13c957b89463dc14'),
+              456218710: ('glass-schedule-sideload-25', '39377ce70e3609e6cb6b8d199af526b1ba7f47ceb6a59456bdd7b4fa8d1b79b9'),
+              456221076: ('glass-schedule-sideload-26', '6a8892b9e676cddfbdb575881e425f6554e9e2db2ddf9ed23abf9445ade004a9'),
+              456223915: ('glass-schedule-sideload-27', '356cb79205ffd90214f944fab5ffaa0788a88f00be7fa95765dfc8e33431aa19'),
+              456282557: ('glass-schedule-sideload-28', 'b17462d6d1e35f5eb558be53ba3c660654b7be3dc4618718759f94ccc96b3ff0'),
+              456287923: ('glass-schedule-sideload-29', '1b22fb8e8ee1e114e4100eee59a8f36100153c5d465870c876360d5b3d5369be'),
+              456298583: ('glass-schedule-sideload-30', '0ca6de0fe4565a2a35db6bbf340b8511744826b45db8c253275d3a73c8c9cd0e'),
+              456298643: ('glass-schedule-sideload-31', 'c58e7ca3e838828332f8d4950a3b53e8f8d7b4396a01cd2eb993d9fff9d3981b'),
+              456307492: ('glass-schedule-sideload-32', '135942fc0cbc0f100356fa43724288cedbf1e2523de68e9abd948463e590c3c1'),
+              456322683: ('glass-schedule-sideload-33', '2fe8a7b2e908296c3b33d117fe44f5dac4762e01df0a9bfeaa6bd75068d2cfd8'),
+              456323832: ('glass-schedule-sideload-34', '951427beabe750237898328f0791524748f01ca9d4970617d4d1d79e5f720444'),
+              456323874: ('glass-schedule-sideload-35', '448671089b9231892359ee8eb7d139b085b79c542a38bd0d4dbfc3bcbf94524a'),
+              456324714: ('glass-schedule-sideload-38', '28f7d57486fe69422517c4638b8464f9c822b5c3c9ef9b2738b19fcaef3e47d5'),
+              456325233: ('glass-schedule-sideload-41', 'fdc1b16fe1886e8ac0167836189595c813dba81dc236682f6b39de5429103ed6'),
+              456325267: ('glass-schedule-sideload-37', 'bc20f19c35dcd29171ceb166f495141577228fab26a44f26176184917c7d0ee6'),
+              456326023: ('glass-schedule-sideload-42', 'fde1994ca818b4a6974e97d11c3ce4ddadfbee22c24e070018b613f780fc34f9'),
+              456326206: ('glass-schedule-sideload-40', 'b29af3a7ddd2796eee83e755cc670144621b443b15a231e1a26401edbc9eee71'),
+              456326968: ('glass-schedule-sideload-43', 'dd990146f1c82781e6af48553186295a7caa4348ead243ebaae04505a14cac41'),
+              456327476: ('glass-schedule-sideload-44', '68db096106e9f103f24c66815c8e114f286cd9e80539dbf66429bbec5290d49e'),
+              456327715: ('glass-schedule-sideload-46', '2270b656c3c769bf53c9588ea347175b8de3cb3aa9ab42c62bbd3c352138ba4a'),
+              456328191: ('glass-schedule-sideload-45', '14b75506380aacff4625d61612d96942686290c26d25e520da22de49c0e433ab'),
+              456328376: ('glass-schedule-sideload-47', 'aafdfa59ca41c3b627adfac28b6c5dd9f13832985b8692c6df57c69c9d867589'),
+              456328788: ('glass-schedule-sideload-48', 'ce350f4d3e0091b1ce6ad24b548aaa3a06934357518d91daee53358c7e28d580'),
+              456330226: ('glass-schedule-sideload-49', '59d6a3e065c133a62f6b325c8c138fc2cf7e47b29e62c494b5582b23d973c283'),
+              456330541: ('glass-schedule-sideload-50', '5993acea017f7c7ba93e52f186754d977df7545f8a3709da129a68175afe136b'),
+              456330604: ('glass-schedule-sideload-51', 'e41cb7c4fef900edc2fda1fed366f700b0f2b2d7a66449faaf16fce74598dbd9'),
+              457646145: ('glass-schedule-sideload-53', 'dab23f976ffacabe44d72ae88bc42c48c7ad18d1e47b8f612f17e7a27398090f'),
+              457708484: ('glass-schedule-sideload-55', '160a55377ec21f24570fb3ac6986020284140cb45fdd4dc9bbc9f843044df00f'),
+              457712709: ('glass-schedule-sideload-57', '9c688f7466e6c9bf9b8359fe2298443dff1c6e0762e0f9e49aa1d2d733bd5c06'),
+              457713191: ('glass-schedule-sideload-59', '6bfb548580430a8da4b5a0f5e8b37b98bd12249db8d9f068a0c507c78d062c3c'),
+              457713250: ('glass-schedule-sideload-58', '2871a6a815a269fea2bfb9d40e9d526202ea5009c8c69d8c0b9845b6371b352e'),
+              457714055: ('glass-schedule-sideload-62', '9fbfe85c00957acea6dc7494583715e7eb77b441b2407ac0afec2a10fbecc596'),
+              478040266: ('classio-1.0.24-ocr-127da3f', '23c3ea855c484a4e5a0465a1abf998e6ead3125b7452ff5539028aa002e5d569'),
+              478090302: ('classio-1.0.24-card-fix-923aa0f', '710148761f30bb8ef26fd5997297764c03f7ce91411d7ac1d03d8a9ce696198b'),
+              479156590: ('classio-1.0.25-28', 'db7ae464552bf0cb81f3c6c66530728ad24d94ced4f9793353d281566b7d0d52'),
+              479174118: ('classio-1.0.26-29', '79ea554a899e586b3a05fbc51414e47e0416a36042a548d0006be5c00a5af09b'),
+              484406265: ('classio-1.0.27-30', '66ca6c454dc3aa5315ba745466f053b956c767b55216c98f96a5b6ec19bec339'),
+              485303504: ('classio-1.0.28-31', '990d0f12403e9f617933695a8ab81bbe557e8f196f22b63846c552b5fbbe1935'),
+              489800568: ('classio-2.0-32', '91a616159623365154eeb0b82662b3359568b34e904831fef054df3478e35fa9'),
+              491190311: ('classio-2.0-37', 'a7c4d7e64e4b7717016a51795e50648fa1c8253b7233fae876474e3d3717a5f6'),
+              491604280: ('classio-2.0-38', '4e23c018b7458fead9dfd85fa7325cef1068b4c033c012d547312cc50b58b15a'),
+              491653901: ('classio-2.0-39', '4a1d7ea644a92d091804b2b61ed7c2802defdd6a8d11aec4b112d048e614dff7'),
+              496475674: ('classio-2.0-40', '58f273ee40fa4803ee520527b4a40c97c118b221b2d2e5e4308abb8cec069585'),
           }
+          tag_inventory='b11a45f03330899fc04c510c70af8e62fde9f49fc97e3015321598bbdb71412a'
+          to_remove=list(archived)
+          expected_count=106
 
-          def api(path, method='GET', data=None):
-              assert os.environ['GITHUB_REPOSITORY'] == repo
-              assert path.startswith('/') and '..' not in path
-              upload = isinstance(data, bytes)
-              conn = http.client.HTTPSConnection('uploads.github.com' if upload else 'api.github.com', timeout=90)
-              headers = {'User-Agent':'Classio-release-41', 'Authorization':'Bearer '+os.environ['GH_TOKEN'],
-                         'Accept':'application/vnd.github+json', 'Content-Type':'application/octet-stream' if upload else 'application/json'}
-              payload = data if upload or data is None else json.dumps(data).encode()
-              try:
-                  conn.request(method, '/repos/'+repo+path, payload, headers)
-                  res = conn.getresponse()
-                  raw = res.read()
-                  if not 200 <= res.status < 300:
-                      raise RuntimeError((method, path, res.status, raw.decode(errors='replace')[:300]))
-                  return json.loads(raw) if raw else None
-              finally:
-                  conn.close()
+          def oldview(r):
+              v={k:r[k] for k in ('id','tag_name','name','body','target_commitish','draft','prerelease','html_url','published_at')}
+              v['assets']=sorted([{k:a[k] for k in ('id','name','size','digest','browser_download_url','content_type')} for a in r['assets']],key=lambda a:a['id'])
+              return v
 
-          def verify_refs():
-              assert api('/git/ref/heads/'+stage)['object']['sha'] == os.environ['GITHUB_SHA']
-              assert api('/git/ref/heads/release/classio-2.0')['object']['sha'] == old
+          def digest(r):
+              return hashlib.sha256(json.dumps(oldview(r),sort_keys=True,ensure_ascii=True,separators=(',',':')).encode()).hexdigest()
 
-          def verify_target():
-              assert api('/git/ref/tags/'+tag)['object']['sha'] == commit
-              assert api('/git/ref/heads/'+branch)['object']['sha'] == commit
-              assert api('/git/commits/'+commit)['tree']['sha'] == tree
+          def check_current(r):
+              assert r['id']==keep and digest(r)==approved
+              verify_release(r,False)
+              assert r['published_at'] and r['html_url']=='https://github.com/'+repo+'/releases/tag/'+tag
+              return r
 
-          def verify_release(r, draft):
-              assert r['tag_name']==tag and r['name']==title and r['draft']==draft and not r['prerelease']
-              assert r['target_commitish']==commit
-              assert len(r['assets'])==2 and {a['name'] for a in r['assets']}==set(packages)
-              for a in r['assets']:
-                  size,h=packages[a['name']]
-                  assert a['size']==size and a['state']=='uploaded' and a['digest']=='sha256:'+h
-                  if not draft:
-                      assert a['browser_download_url']=='https://github.com/'+repo+'/releases/download/'+tag+'/'+a['name']
-                  print(a['name'],a['size'],a['digest'],flush=True)
+          def check_previous(r):
+              index=r['id']
+              assert index in archived and index!=keep and r['tag_name']!=tag
+              assert r['published_at'] and r['published_at']<published_at and not r['draft']
+              assert archived[index]==(r['tag_name'],digest(r)),index
+
+          def check_inventory(previous):
+              assert keep not in archived and len(archived)==60
+              batch=api('/releases?per_page=100')
+              assert len(batch)==len(previous)+1 and {r['id'] for r in batch}==set(previous)|{keep}
+              for item in batch:
+                  if item['id']==keep:check_current(item)
+                  else:check_previous(item)
+
+          def check_current_public():
+              verify_refs()
+              verify_target()
+              current=check_current(api('/releases/latest'))
+              assert current['published_at']==published_at
+              return current
+
+          def check_downloads(current):
+              for asset in current['assets']:
+                  file=asset['name']
+                  size,h=packages[file]
+                  content=subprocess.check_output(['curl','-q','--proto','=https','--proto-redir','=https','-fsSL','--max-filesize',str(size+1024),'--max-time','60','--retry','2',asset['browser_download_url']])
+                  assert len(content)==size and hashlib.sha256(content).hexdigest()==h
+                  print('Public download verified',file,h,flush=True)
+
+          def check_tags():
+              remote=subprocess.check_output(['git','ls-remote','--refs','https://github.com/'+repo+'.git','refs/tags/*'],text=True)
+              tags={r.removeprefix('refs/tags/'):s for s,r in (v.split() for v in remote.splitlines())}
+              assert tags.get(tag)==commit and len(tags)==61
+              assert {t for t,_ in archived.values()}==set(tags)-{tag}
+              del tags[tag]
+              content=json.dumps(tags,ensure_ascii=True,sort_keys=True,separators=(',',':')).encode()
+              assert hashlib.sha256(content).hexdigest()==tag_inventory
 
 
-          verify_refs()
-          verify_target()
-          existing=api('/releases?per_page=100')
-          assert len(existing)==60 and all(r['tag_name']!=tag and not r['draft'] for r in existing)
-          assert api('/releases/latest')['tag_name']=='classio-2.0-40'
-          notes=pathlib.Path('notes.md').read_text()
-          assert all(h in notes for size,h in packages.values()) and commit in notes
-          pending=api('/releases','POST',{'tag_name':tag,'name':title,'target_commitish':commit,'body':notes,'prerelease':False,'draft':True})
-          assert pending['draft'] and pending['tag_name']==tag
-          path='/releases/'+str(pending['id'])
-          print('Staged release',pending['id'],flush=True)
-          for name,(size,h) in packages.items():
-              payload=pathlib.Path(name).read_bytes()
-              assert len(payload)==size and hashlib.sha256(payload).hexdigest()==h
-              a=api(path+'/assets?name='+urllib.parse.quote(name),'POST',payload)
-              assert a['name']==name and a['state']=='uploaded' and a['size']==size and a['digest']=='sha256:'+h
-          verify_release(api(path),True)
-          verify_refs()
-          verify_target()
-          published=api(path,'PATCH',{'draft':False,'prerelease':False,'make_latest':'true'})
-          verify_release(published,False)
-          print('Published',published['id'],published['html_url'],flush=True)
+          import time
+          if not __debug__: raise RuntimeError('Checks must be enabled')
+          assert os.environ['GITHUB_REPOSITORY']==repo
+          assert os.environ.get('GITHUB_REF')=='refs/heads/'+stage
+          def retire():
+              original=check_current_public()
+              check_tags()
+              check_inventory(to_remove)
+              check_downloads(original)
+              print('Validated the only retained release, both downloads and 61 tag references',flush=True)
+              removed_assets=0
+              for offset,index in enumerate(to_remove):
+                  assert type(index) is int and index!=keep and index in archived
+                  if offset and offset%10==0:
+                      check_current_public()
+                      check_tags()
+                  path='/releases/'+str(index)
+                  current=api(path)
+                  assert current['id']==index and current.get('immutable') is not True
+                  check_previous(current)
+                  assert digest(api('/releases/latest'))==approved
+                  assert api('/git/ref/heads/'+stage)['object']['sha']==os.environ['GITHUB_SHA']
+                  response=api(path,'DELETE')
+                  assert response is None
+                  removed_assets+=len(current['assets'])
+                  print('Retired',index,archived[index][0],len(current['assets']),flush=True)
+                  time.sleep(1.15)
+                  if offset==0:
+                      check_tags()
+              assert removed_assets==expected_count
+              for attempt in range(4):
+                  try:
+                      check_inventory([])
+                      break
+                  except AssertionError:
+                      if attempt==3:raise
+                      time.sleep(3)
+              check_tags()
+              check_downloads(check_current_public())
+              print('Cleaned',len(to_remove),'archived releases and',removed_assets,'assets. Preserved Latest',keep,'and 61 tags.',flush=True)
+          retire()
           END_41_INPUT
-          python3 publish.py
+          python3 retire.py
