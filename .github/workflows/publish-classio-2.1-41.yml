@@ -1,4 +1,4 @@
-name: Classio 2.1 (41) | Retire archived releases
+name: Classio 2.1 (41) | Finish verified release cleanup
 
 on:
   push:
@@ -9,16 +9,16 @@ permissions:
   contents: write
 
 concurrency:
-  group: classio-retire-archived-releases-41
+  group: classio-archive-final-41
   cancel-in-progress: false
 
 jobs:
   retire:
-    if: github.repository == 'billieuph-art/ClassScheduleNotifier' && github.event.before == '8b07c23574fe8b78f2f59cfa78f6b0bca7f695f9'
+    if: github.repository == 'billieuph-art/ClassScheduleNotifier' && github.event.before == '5048203b9a86ed4630b59e6c3ad77f02857be4a7'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
-      - name: Verify Latest and downloads before removing only the archived release IDs
+      - name: Recheck Latest and remove only the remaining 21 archived release IDs
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -40,6 +40,17 @@ jobs:
           }
 
           def api(path, method='GET', data=None):
+              if method!='GET':
+                  return single_request(path,method,data)
+              for retry in range(5):
+                  try:
+                      return single_request(path,method,data)
+                  except (OSError,http.client.HTTPException,TimeoutError) as e:
+                      if retry==4:raise
+                      print('Retrying read',path,type(e).__name__,flush=True)
+                      time.sleep(2**retry)
+
+          def single_request(path, method='GET', data=None):
               assert os.environ['GITHUB_REPOSITORY'] == repo
               assert (method=='GET' and data is None) or (method=='DELETE' and data is None and path in {'/releases/'+str(i) for i in to_remove if i in archived and i!=keep})
               assert path.startswith('/') and '..' not in path
@@ -52,6 +63,8 @@ jobs:
                   conn.request(method, '/repos/'+repo+path, payload, headers)
                   res = conn.getresponse()
                   raw = res.read()
+                  if method=='GET' and res.status in (500,502,503,504):
+                      raise OSError('Temporarily unavailable')
                   if not 200 <= res.status < 300:
                       raise RuntimeError((method, path, res.status, raw.decode(errors='replace')[:300]))
                   return json.loads(raw) if raw else None
@@ -145,8 +158,8 @@ jobs:
               496475674: ('classio-2.0-40', '58f273ee40fa4803ee520527b4a40c97c118b221b2d2e5e4308abb8cec069585'),
           }
           tag_inventory='b11a45f03330899fc04c510c70af8e62fde9f49fc97e3015321598bbdb71412a'
-          to_remove=list(archived)
-          expected_count=106
+          to_remove=[456328788, 456330226, 456330541, 456330604, 457646145, 457708484, 457712709, 457713191, 457713250, 457714055, 478040266, 478090302, 479156590, 479174118, 484406265, 485303504, 489800568, 491190311, 491604280, 491653901, 496475674]
+          expected_count=42
 
           def oldview(r):
               v={k:r[k] for k in ('id','tag_name','name','body','target_commitish','draft','prerelease','html_url','published_at')}
