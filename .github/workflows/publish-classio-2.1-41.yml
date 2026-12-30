@@ -14,9 +14,9 @@ concurrency:
 
 jobs:
   retire:
-    if: github.repository == 'billieuph-art/ClassScheduleNotifier' && github.event.before == '5c44f32265304c6472170ed42d693728446c655d'
-    runs-on: macos-26
-    timeout-minutes: 15
+    if: github.repository == 'billieuph-art/ClassScheduleNotifier' && github.event.before == '8b07c23574fe8b78f2f59cfa78f6b0bca7f695f9'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
     steps:
       - name: Verify Latest and downloads before removing only the archived release IDs
         env:
