@@ -1,98 +1,39 @@
-# ClassScheduleNotifier
+# Classio
 
-一个面向 iPhone / Apple Watch / 灵动岛的 SwiftUI 课程提醒应用原型，支持：
+Classio 是面向 iPhone 的课程表、课程提醒与复习资料管理应用。本仓库名为 ClassScheduleNotifier，当前开发工程位于 `GlassSchedule/`。
 
-- 课表导入（CSV / ICS / 手动录入）
-- 上课前 20 分钟本地通知
-- Live Activities 实时状态
-- Apple Watch 课程展示与倒计时
-- 今天和本周课程视图
+## 当前版本
 
-本仓库是一个可以直接导入 Xcode 的 SwiftUI 架构骨架，包含核心模型、导入逻辑、通知调度和 Apple 生态展示层代码。
+- 版本：2.1（Build 41），以 [`GlassSchedule/project.yml`](GlassSchedule/project.yml) 为准。
+- 最低系统：iOS 26.0；开发环境：Xcode 26、XcodeGen，Swift 5 语言模式。
+- 构建目标：`GlassSchedule`（主应用）与 `GlassScheduleWidgets`（WidgetKit / Live Activities 扩展）。不包含独立 watchOS 应用。
 
-## 目录结构
+## 当前功能
 
-- App/
-  - `ClassScheduleNotifierApp.swift`
-- Models/
-  - `Course.swift`
-- Services/
-  - `ScheduleStore.swift`
-  - `ImportService.swift`
-  - `NotificationScheduler.swift`
-  - `LiveActivityController.swift`
-  - `WatchSyncService.swift`
-- Views/
-  - `ContentView.swift`
+以下功能由当前工程文档记录，实际效果仍需按设备和输入样本验证：
 
-## 功能说明
+- 多语课表截图 OCR、文字及 ICS 导入，支持人工确认和编辑。
+- 课程节次、时间、周次及单双周处理；支持手动调整。
+- 课前本地通知、周课表、小组件与实时活动（锁屏及兼容设备的灵动岛）。
+- 按课程归类复习照片、文字识别及原文摘录；八种界面语言。
 
-### 1. 课表导入
+识别结果可能受图片质量、版式和系统能力影响。保存前请核对课程、教师、教室、时间和周次。独立 Apple Watch 应用仅为未来可选方向，尚未实现为当前构建目标，也没有承诺交付日期。
 
-支持以下导入方式：
+## 安装
 
-- `.csv` 文件导入
-- `.ics` 日历文件导入
-- 手动录入课程
+从 [GitHub Releases](https://github.com/billieuph-art/ClassScheduleNotifier/releases) 选择所需版本并核对资产及构建号。以下为工程文档记录的侧载包名称，并非对当前发行资产的可用性确认：
 
-可在 `ImportService.swift` 中扩展 HTML / 学校导出格式解析。
+- `GlassSchedule-sideload-lite.ipa`：仅主应用。
+- `GlassSchedule-sideload.ipa`：主应用及小组件、实时活动扩展；需为两个目标正确签名并配置同一 App Group。
 
-### 2. 提前 20 分钟提醒
+两个 IPA 均需自行重签。签名及安装限制详见[工程文档](GlassSchedule/README.md)。
 
-`NotificationScheduler` 会在每次课程更新后重建通知，并在课程开始前 20 分钟触发系统本地通知。
+## 开发与发布
 
-### 3. 实时活动（Live Activities）
+```sh
+cd GlassSchedule
+xcodegen generate
+open GlassSchedule.xcodeproj
+```
 
-`LiveActivityController` 会在 iPhone 锁屏 / 灵动岛区域展示下一节课状态：
-
-- 课程名
-- 地点
-- 倒计时
-- 当前状态（即将开始 / 上课中 / 已结束）
-
-### 4. Apple Watch 显示
-
-`WatchSyncService` 负责同步下一节课信息到 Apple Watch，并在 watchOS 端展示课程状态与倒计时。
-
-## 开发环境
-
-- Xcode 15+
-- iOS 17.0+
-- watchOS 10.0+
-- Swift 5.9+
-
-## 快速开始
-
-1. 在 GitHub 中克隆本仓库
-2. 用 Xcode 打开项目目录
-3. 新建一个 iOS + watchOS App Target
-4. 将 `App/`、`Models/`、`Services/`、`Views/` 下的文件复制到新项目中
-5. 配置通知权限和 Live Activities Capability
-6. 运行到 iPhone / Apple Watch 模拟器
-
-## 重点实现说明
-
-- `Course` 数据模型：代表一节课
-- `ScheduleStore`：本地存储 & 数据更新
-- `ImportService`：负责解析 `.csv` / `.ics`
-- `NotificationScheduler`：用于 20 分钟前通知
-- `LiveActivityController`：用于灵动岛与锁屏显示
-- `WatchSyncService`：用于 watchOS 实时同步
-
-## 适合扩展的方向
-
-- 支持学校官网导出格式解析
-- 支持课程变更自动更新通知
-- 支持 `WidgetKit` 小组件
-- 支持课表周次切换
-- 支持周末课程 / 节假日调课
-
-## 备注
-
-这是一个完整的工程思路与代码骨架，不依赖在线后端即可运行。如果你需要，我下一步可以继续把它扩展成：
-
-- 完整可运行的 Xcode 项目结构
-- Apple Watch target 代码
-- Live Activities 扩展代码
-- 真实 CSV / ICS 导入实现
-
+选择 GlassSchedule 方案。签名、测试、版本递增、发行及历史更新记录统一维护在 [GlassSchedule/README.md](GlassSchedule/README.md)。正式发行才递增次版本号及构建号；按当前规则下一版本为 2.2（Build 42），并非已发布版本。

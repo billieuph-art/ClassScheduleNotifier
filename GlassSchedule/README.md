@@ -1,6 +1,12 @@
 # Classio
 
-适用于 iOS 26 或更高版本的 iPhone。可在 [GitHub 正式发行页](https://github.com/billieuph-art/ClassScheduleNotifier/releases/latest) 下载。两个 IPA 均需自行重签，任选一个即可。
+## 工程与安装基准
+
+当前源码配置为 2.1（Build 41），最低 iOS 26.0，使用 Xcode 26、XcodeGen 和 Swift 5 语言模式。版本与构建号以 `project.yml` 为唯一配置来源。工程仅包含 `GlassSchedule` 主应用和 `GlassScheduleWidgets` 小组件及实时活动扩展，不包含独立 watchOS 应用。独立 Watch 应用仅为未来可选方向，不属于当前交付范围。
+
+当前功能与下方历史更新记录不等同于真机验收结果。截图 OCR、单双周、通知、共享数据及实时活动需按实际设备和样本复测。
+
+适用于 iOS 26 或更高版本的 iPhone。请在 [GitHub 正式发行页](https://github.com/billieuph-art/ClassScheduleNotifier/releases) 核对目标版本、构建号及资产是否存在。以下是侧载包名称，两个 IPA 均需自行重签，任选一个即可。
 
 - **GlassSchedule-sideload-lite.ipa** 只含主程序，适合无法为扩展签名的用户。
 - **GlassSchedule-sideload.ipa** 还含小组件和实时活动扩展。签名时请保留扩展并为两个目标正确配置同一 App Group。共享数据依赖签名权限。
